@@ -39,5 +39,5 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {
-        //
+        $exceptions->dontFlash(['password', 'password_confirmation', 'current_password', 'api_key']);
     })->create();

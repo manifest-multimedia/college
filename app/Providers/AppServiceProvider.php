@@ -59,6 +59,9 @@ class AppServiceProvider extends ServiceProvider
                     : ($student->email && strcasecmp($student->email, $user->email) === 0));
         });
 
+        Gate::define('manage-email-mailboxes', fn (User $user) => $user->hasAnyRole(['System', 'Super Admin', 'Administrator'])
+            || $user->checkPermissionTo('email.manage mailboxes'));
+
         // Register Role and Permission observers for AuthCentral sync
         Role::observe(RoleObserver::class);
         Permission::observe(PermissionObserver::class);

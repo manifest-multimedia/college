@@ -951,3 +951,19 @@ Route::get('/extra-time', function () {
 
 Route::get('/question-media/{attachment}', [\App\Http\Controllers\QuestionMediaController::class, 'show'])
     ->whereNumber('attachment')->name('question-media.show');
+
+// Email Management is opt-in per institutional deployment. Connection credentials
+// and the domain entitlement are managed only by platform System users.
+Route::middleware(['auth:sanctum', 'role:System'])->prefix('email-management/connection')->name('email-management.')->group(function () {
+    Route::get('/', [\App\Http\Controllers\Email\ConnectionController::class, 'edit'])->name('connection');
+    Route::put('/', [\App\Http\Controllers\Email\ConnectionController::class, 'update'])->middleware('throttle:10,1')->name('connection.update');
+    Route::post('/test', [\App\Http\Controllers\Email\ConnectionController::class, 'test'])->middleware('throttle:5,1')->name('connection.test');
+});
+Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsureEmailManagementEnabled::class, 'can:manage-email-mailboxes'])
+    ->prefix('email-management')->name('email-management.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\Email\MailboxController::class, 'index'])->name('index');
+        Route::get('/mailboxes/create', [\App\Http\Controllers\Email\MailboxController::class, 'create'])->name('create');
+        Route::post('/mailboxes', [\App\Http\Controllers\Email\MailboxController::class, 'store'])->middleware('throttle:15,1')->name('store');
+        Route::get('/mailboxes/{mailbox}/edit', [\App\Http\Controllers\Email\MailboxController::class, 'edit'])->name('edit');
+        Route::patch('/mailboxes/{mailbox}', [\App\Http\Controllers\Email\MailboxController::class, 'update'])->middleware('throttle:15,1')->name('update');
+    });
