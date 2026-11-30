@@ -915,6 +915,7 @@ data-kt-drawer-toggle="#kt_aside_toggle">
             @endhasanyrole
             
             @include('components.app.canteen-menu')
+            @include('components.app.email-management-menu')
 
             @hasanyrole(['System', 'Super Admin', 'Finance Manager'])
             {{-- Finance Module menu (restricted to System, Super Admin, Finance Manager) --}}
