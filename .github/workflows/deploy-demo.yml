@@ -4,6 +4,19 @@ on:
   push:
     branches:
       - master
+    paths-ignore:
+      - '.github/deploy/authcentral.php'
+      - '.github/deploy/pnmtc.php'
+      - '.github/workflows/deploy-authcentral-pnmtc.yml'
+      - '.github/workflows/deploy-pnmtc.yml'
+      - '.github/workflows/diagnose-canteen-auth.yml'
+      - '.github/workflows/diagnose-pnmtc-results-sms.yml'
+      - '.github/workflows/repair-pnmtc-results-sms-storage.yml'
+      - '.github/workflows/setup-needle.yml'
+      - '.github/workflows/start-pnmtc-queue.yml'
+      - '.github/workflows/deploy-mhtia.yml'
+      - '.github/workflows/deploy-dnsa.yml'
+      - '.github/workflows/deploy-demo.yml'
   workflow_dispatch:
 
 concurrency:

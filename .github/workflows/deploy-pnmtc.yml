@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - master
+  pull_request:
+    branches: [master]
+    paths:
+      - .github/workflows/deploy-pnmtc.yml
+      - .github/deploy/pnmtc.php
   workflow_dispatch:
     inputs:
       preflight_only:
@@ -21,6 +26,7 @@ concurrency:
 jobs:
   deploy:
     name: Deploy PNMTC
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'infra/pnmtc-node1')
     runs-on: ubuntu-latest
     environment: pnmtc-production
 
