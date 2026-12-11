@@ -6,10 +6,11 @@ require 'recipe/laravel.php';
 set('application', 'pnmtc-authcentral');
 set('repository', 'https://github.com/manifest-multimedia/authcentral.git');
 set('branch', 'master');
+set('bin/php', '/usr/bin/php8.2');
 set('keep_releases', 0); // Preserve existing release history; no old releases are deleted.
 set('writable_use_sudo', false);
 host('authcentral')
-    ->setHostname('62.77.158.206')
+    ->setHostname('pnmtc-node1')
     ->setRemoteUser('pnmtc')
     ->setDeployPath('/var/www/auth.pnmtc.edu.gh');
 

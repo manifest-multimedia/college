@@ -14,20 +14,23 @@ jobs:
     runs-on: ubuntu-latest
     environment: pnmtc-production
     env:
-      DEPLOY_HOST: 62.77.158.206
+      DEPLOY_HOST: pnmtc-node1
       DEPLOY_USER: pnmtc
       APP_PATH: /var/www/college.pnmtc.edu.gh/current
       BATCH_PUBLIC_ID: ${{ inputs.batch_public_id }}
     steps:
-      - name: Setup SSH key
+      - name: Configure dedicated PNMTC SSH connection
         env:
-          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY_COLLEGE }}
+          DEPLOY_KEY: ${{ secrets.PNMTC_NODE1_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PNMTC_NODE1_KNOWN_HOSTS }}
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+          test -n "$DEPLOY_KEY" && test -n "$KNOWN_HOSTS"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
-
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host pnmtc-node1\n  HostName 108.181.170.173\n  Port 2203\n  User pnmtc\n  StrictHostKeyChecking yes\n  IdentitiesOnly yes\n  IdentityFile ~/.ssh/id_ed25519\n' > ~/.ssh/config
+          ssh pnmtc-node1 'test "$(hostname)" = pnmtc-production && test -f /var/www/college.pnmtc.edu.gh/shared/.env'
       - name: Show the validation exception only
         run: |
           ssh -i ~/.ssh/id_ed25519 "${DEPLOY_USER}@${DEPLOY_HOST}" "bash -s -- '${APP_PATH}' '${BATCH_PUBLIC_ID}'" <<'EOF'

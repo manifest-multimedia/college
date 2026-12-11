@@ -4,7 +4,20 @@ on:
   push:
     branches:
       - master
+  pull_request:
+    branches: [master]
+    paths:
+      - .github/workflows/deploy-pnmtc.yml
+      - .github/deploy/pnmtc.php
   workflow_dispatch:
+    inputs:
+      preflight_only:
+        description: Validate deployment connectivity without deploying
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 concurrency:
   group: production-pnmtc
@@ -13,6 +26,7 @@ concurrency:
 jobs:
   deploy:
     name: Deploy PNMTC
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'infra/pnmtc-node1')
     runs-on: ubuntu-latest
     environment: pnmtc-production
 
@@ -25,29 +39,29 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.4'
+          php-version: '8.5'
           tools: composer:v2
 
       - name: Install Composer dependencies
         run: composer install --prefer-dist --optimize-autoloader --no-interaction
 
-      - name: Setup SSH key
+      - name: Configure dedicated PNMTC SSH connection
+        env:
+          DEPLOY_KEY: ${{ secrets.PNMTC_NODE1_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PNMTC_NODE1_KNOWN_HOSTS }}
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_KEY_COLLEGE }}" > ~/.ssh/id_ed25519
+          test -n "$DEPLOY_KEY" && test -n "$KNOWN_HOSTS"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H 62.77.158.206 >> ~/.ssh/known_hosts
-
-      - name: Write deploy.php from secret
-        env:
-          DEPLOY_PHP: ${{ secrets.DEPLOY_PHP_COLLEGE }}
-        run: python3 -c "import os; open('deploy.php','w').write(os.environ['DEPLOY_PHP'])"
-
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host pnmtc-node1\n  HostName 108.181.170.173\n  Port 2203\n  User pnmtc\n  StrictHostKeyChecking yes\n  IdentitiesOnly yes\n  IdentityFile ~/.ssh/id_ed25519\n' > ~/.ssh/config
+          ssh pnmtc-node1 'test "$(hostname)" = pnmtc-production && test -f /var/www/college.pnmtc.edu.gh/shared/.env'
+      - name: Validate deployment recipe
+        run: php vendor/bin/dep -f .github/deploy/pnmtc.php deploy pnmtc --plan
       - name: Deploy PNMTC
-        env:
-          GITHUB_TOKEN: ${{ secrets.GH_DEPLOY_TOKEN_COLLEGE }}
-        run: |
-          sed -i "s|https://github.com/manifest-multimedia/college.git|https://x-access-token:${GITHUB_TOKEN}@github.com/manifest-multimedia/college.git|" deploy.php
-          php vendor/bin/dep deploy:unlock pnmtc --no-interaction || true
-          php vendor/bin/dep deploy pnmtc --no-interaction -vvv
-          ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no pnmtc@62.77.158.206 "cd /var/www/college.pnmtc.edu.gh/current && php artisan queue:restart && /bin/bash /home/pnmtc/run-queue-worker.sh"
+        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.preflight_only == false)
+        run: php vendor/bin/dep -f .github/deploy/pnmtc.php deploy pnmtc --revision="$GITHUB_SHA" --no-interaction
+      - name: Verify public endpoint
+        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.preflight_only == false)
+        run: curl --fail --silent --show-error --retry 3 https://college.pnmtc.edu.gh/login -o /dev/null
