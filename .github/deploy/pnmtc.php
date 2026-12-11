@@ -19,7 +19,7 @@ task('pnmtc:queue', function () {
     run('cd {{deploy_path}}/current && {{bin/php}} artisan queue:restart');
 });
 task('pnmtc:permissions', function () {
-    run('chgrp -R www-data {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -type d -exec chmod g+rws {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -type f -exec chmod g+rw {} +');
+    run('find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc -exec chgrp www-data {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc -type d -exec chmod g+rws {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc -type f -exec chmod g+rw {} +');
 });
 after('deploy:writable', 'pnmtc:permissions');
 after('deploy:vendors', 'pnmtc:assets');
