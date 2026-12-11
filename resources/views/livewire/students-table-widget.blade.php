@@ -356,7 +356,7 @@
                                 </td>
                                 <td class="text-end align-middle" style="padding: 14px 16px;">
                                     <div class="dropdown">
-                                        <button class="btn btn-sm btn-light border border-gray-300 rounded-2 px-2.5 py-1 text-gray-700 fw-medium fs-7" type="button" id="dropdownMenuButton{{ $student->id }}" data-bs-toggle="dropdown" aria-expanded="false">
+                                        <button class="btn btn-sm btn-light border border-gray-300 rounded-2 px-2.5 py-1 text-gray-700 fw-medium fs-7" type="button" id="dropdownMenuButton{{ $student->id }}" data-bs-toggle="dropdown" data-bs-boundary="viewport" data-bs-config='{"popperConfig":{"strategy":"fixed"}}' aria-expanded="false">
                                             Actions
                                             <i class="fas fa-chevron-down ms-1 fs-8 text-muted"></i>
                                         </button>
