@@ -6,6 +6,8 @@ set('branch', 'master');
 set('keep_releases', 3);
 set('bin/php', '/usr/bin/php8.5');
 set('writable_mode', 'chmod');
+set('writable_chmod_mode', '2775');
+set('writable_chmod_recursive', false);
 set('writable_use_sudo', false);
 add('shared_dirs', ['public/images/logos']);
 add('writable_dirs', ['public/images/logos']);
@@ -16,6 +18,11 @@ task('pnmtc:assets', function () {
 task('pnmtc:queue', function () {
     run('cd {{deploy_path}}/current && {{bin/php}} artisan queue:restart');
 });
+task('pnmtc:permissions', function () {
+    run('find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc -exec chgrp www-data {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc -type d -exec chmod g+rws {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc -type f -exec chmod g+rw {} +');
+});
+after('deploy:writable', 'pnmtc:permissions');
 after('deploy:vendors', 'pnmtc:assets');
+before('deploy:symlink', 'pnmtc:permissions');
 after('deploy:symlink', 'pnmtc:queue');
 after('deploy:failed', 'deploy:unlock');
