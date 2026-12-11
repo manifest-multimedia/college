@@ -1,12 +1,5 @@
 name: Deploy and connect PNMTC AuthCentral
 on:
-  push:
-    branches: [master]
-    paths:
-      - .github/workflows/deploy-authcentral-pnmtc.yml
-      - .github/deploy/authcentral.php
-      - .github/scripts/authcentral-preflight.php
-      - .github/scripts/configure-pnmtc-authcentral.php
   workflow_dispatch:
 permissions:
   contents: read
@@ -43,16 +36,20 @@ jobs:
       - name: Install Deployer from the College lockfile
         working-directory: college
         run: composer install --prefer-dist --optimize-autoloader --no-interaction
-      - name: Set up existing PNMTC deployment connection
+      - name: Configure dedicated PNMTC SSH connection
         env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY_COLLEGE }}
+          DEPLOY_KEY: ${{ secrets.PNMTC_NODE1_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PNMTC_NODE1_KNOWN_HOSTS }}
         run: |
-          mkdir -p ~/.ssh
+          test -n "$DEPLOY_KEY" && test -n "$KNOWN_HOSTS"
+          install -d -m 700 ~/.ssh
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H 62.77.158.206 >> ~/.ssh/known_hosts
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host pnmtc-node1\n  HostName 108.181.170.173\n  Port 2203\n  User pnmtc\n  StrictHostKeyChecking yes\n  IdentitiesOnly yes\n  IdentityFile ~/.ssh/id_ed25519\n' > ~/.ssh/config
+          ssh pnmtc-node1 'test "$(hostname)" = pnmtc-production && test -f /var/www/college.pnmtc.edu.gh/shared/.env'
       - name: Check access and save private database/environment backups
-        run: ssh -i ~/.ssh/id_ed25519 pnmtc@62.77.158.206 php < college/.github/scripts/authcentral-preflight.php
+        run: ssh -i ~/.ssh/id_ed25519 pnmtc@pnmtc-node1 php < college/.github/scripts/authcentral-preflight.php
       - name: Deploy AuthCentral using PHP Deployer
         working-directory: college
         env:
@@ -61,4 +58,4 @@ jobs:
           AUTHCENTRAL_SHA=$(git -C ../authcentral-source rev-parse HEAD)
           php vendor/bin/dep -f .github/deploy/authcentral.php deploy authcentral --revision="$AUTHCENTRAL_SHA" --no-interaction
       - name: Configure and verify the College to AuthCentral connection
-        run: ssh -i ~/.ssh/id_ed25519 pnmtc@62.77.158.206 php < college/.github/scripts/configure-pnmtc-authcentral.php
+        run: ssh -i ~/.ssh/id_ed25519 pnmtc@pnmtc-node1 php < college/.github/scripts/configure-pnmtc-authcentral.php
