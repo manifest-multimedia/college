@@ -5,6 +5,14 @@ on:
     branches:
       - master
   workflow_dispatch:
+    inputs:
+      preflight_only:
+        description: Validate deployment connectivity without deploying
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 concurrency:
   group: production-pnmtc
@@ -43,7 +51,11 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf 'Host pnmtc-node1\n  HostName 108.181.170.173\n  Port 2203\n  User pnmtc\n  StrictHostKeyChecking yes\n  IdentitiesOnly yes\n  IdentityFile ~/.ssh/id_ed25519\n' > ~/.ssh/config
           ssh pnmtc-node1 'test "$(hostname)" = pnmtc-production && test -f /var/www/college.pnmtc.edu.gh/shared/.env'
+      - name: Validate deployment recipe
+        run: php vendor/bin/dep -f .github/deploy/pnmtc.php deploy pnmtc --plan
       - name: Deploy PNMTC
+        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.preflight_only == false)
         run: php vendor/bin/dep -f .github/deploy/pnmtc.php deploy pnmtc --revision="$GITHUB_SHA" --no-interaction
       - name: Verify public endpoint
+        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.preflight_only == false)
         run: curl --fail --silent --show-error --retry 3 https://college.pnmtc.edu.gh/login -o /dev/null
