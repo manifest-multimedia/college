@@ -1,4 +1,8 @@
 <x-dashboard.default title="Exam Center" pageActions="examcenter">
+    @if(auth()->user()?->hasAnyRole(['System', 'Super Admin']))
+        <div class="mb-3"><a class="btn btn-outline-primary" href="{{ route('exams.answer-recovery') }}">Answer Recovery</a></div>
+    @endif
+
     <div class="pb-20 mb-10 row">
 
         <div class="flex-wrap p-8 shadow justify-content-center d-flex flex-md-nowrap card-rounded" style="background: linear-gradient(90deg, #20AA3E 0%, #03A588 100%);">

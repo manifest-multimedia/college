@@ -18,6 +18,8 @@ class ExamSession extends Model
         'auto_submitted',
         'is_restored',
         'restored_at',
+        'resume_deadline_at',
+        'resume_base_extra_minutes',
         'extra_time_minutes',
         'extra_time_added_by',
         'extra_time_added_at',
@@ -31,6 +33,8 @@ class ExamSession extends Model
         'completed_at' => 'datetime',
         'extra_time_added_at' => 'datetime',
         'restored_at' => 'datetime',
+        'resume_deadline_at' => 'datetime',
+        'resume_base_extra_minutes' => 'integer',
         'last_activity' => 'datetime',
         'score' => 'integer',
         'extra_time_minutes' => 'integer',
@@ -121,6 +125,21 @@ class ExamSession extends Model
     {
         if (! $this->started_at) {
             return null;
+        }
+
+        // An administrator can stage a restoration without starting its timer.
+        // Once the candidate actually resumes, this exact server-side deadline
+        // takes precedence over the original start time. Subsequent extra-time
+        // adjustments still apply to the restored session.
+        if ($this->resume_deadline_at && (! $this->completed_at || $this->completed_at->isFuture())) {
+            $extraSinceResume = (int) $this->extra_time_minutes - (int) $this->resume_base_extra_minutes;
+            $deadline = $this->resume_deadline_at->copy()->addMinutes($extraSinceResume);
+
+            if ($this->exam?->end_date && $deadline->greaterThan($this->exam->end_date)) {
+                return $this->exam->end_date->copy();
+            }
+
+            return $deadline;
         }
 
         // Calculate the proper end time based on exam duration and extra time
@@ -378,108 +397,6 @@ class ExamSession extends Model
      */
     public function regenerateIncompleteQuestions()
     {
-        return DB::transaction(function () {
-            try {
-                // Get questions_per_session from exam
-                $questionsPerSession = $this->exam->questions_per_session;
-                if (! $questionsPerSession || $questionsPerSession <= 0) {
-                    Log::warning('Cannot regenerate questions: questions_per_session not configured', [
-                        'session_id' => $this->id,
-                        'exam_id' => $this->exam_id,
-                    ]);
-
-                    return 0;
-                }
-
-                // Get answered question IDs to preserve them
-                $answeredQuestionIds = $this->responses()->pluck('question_id')->toArray();
-
-                // Get currently assigned questions
-                $currentQuestions = ExamSessionQuestion::where('exam_session_id', $this->id)
-                    ->pluck('question_id')
-                    ->toArray();
-
-                $currentCount = count($currentQuestions);
-                $deficit = $questionsPerSession - $currentCount;
-
-                if ($deficit <= 0) {
-                    Log::info('No deficit to regenerate', [
-                        'session_id' => $this->id,
-                        'current_count' => $currentCount,
-                        'questions_per_session' => $questionsPerSession,
-                    ]);
-
-                    return 0;
-                }
-
-                Log::info('Regenerating incomplete session questions', [
-                    'session_id' => $this->id,
-                    'student_id' => $this->student_id,
-                    'exam_id' => $this->exam_id,
-                    'current_count' => $currentCount,
-                    'deficit' => $deficit,
-                    'answered_count' => count($answeredQuestionIds),
-                ]);
-
-                // Generate new pool excluding already assigned questions
-                $allAvailableQuestions = $this->exam->generateSessionQuestions(true);
-                $newQuestions = $allAvailableQuestions->whereNotIn('id', $currentQuestions)->take($deficit);
-
-                if ($newQuestions->isEmpty()) {
-                    Log::warning('No additional questions available for regeneration', [
-                        'session_id' => $this->id,
-                        'total_available' => $allAvailableQuestions->count(),
-                        'already_assigned' => count($currentQuestions),
-                    ]);
-
-                    return 0;
-                }
-
-                // Get next display_order
-                $maxOrder = ExamSessionQuestion::where('exam_session_id', $this->id)
-                    ->max('display_order') ?? 0;
-
-                // Insert new questions with strict limit enforcement
-                $addedCount = 0;
-                foreach ($newQuestions as $question) {
-                    // Double-check we haven't exceeded the limit (defense in depth)
-                    if ($currentCount + $addedCount >= $questionsPerSession) {
-                        Log::warning('Stopping regeneration - would exceed target count', [
-                            'session_id' => $this->id,
-                            'current_plus_added' => $currentCount + $addedCount,
-                            'target_count' => $questionsPerSession,
-                        ]);
-                        break;
-                    }
-
-                    ExamSessionQuestion::create([
-                        'exam_session_id' => $this->id,
-                        'question_id' => $question->id,
-                        'display_order' => ++$maxOrder,
-                    ]);
-                    $addedCount++;
-                }
-
-                $newTotal = $currentCount + $addedCount;
-
-                Log::info('Successfully regenerated session questions', [
-                    'session_id' => $this->id,
-                    'questions_added' => $addedCount,
-                    'new_total' => $newTotal,
-                    'expected_total' => $questionsPerSession,
-                ]);
-
-                return $addedCount;
-            } catch (\Exception $e) {
-                Log::error('Failed to regenerate incomplete session questions', [
-                    'session_id' => $this->id,
-                    'exam_id' => $this->exam_id,
-                    'error' => $e->getMessage(),
-                    'trace' => $e->getTraceAsString(),
-                ]);
-
-                throw $e;
-            }
-        });
+        return app(\App\Services\Exams\SessionQuestionAssignment::class)->ensure($this);
     }
 }

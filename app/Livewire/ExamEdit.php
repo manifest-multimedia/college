@@ -137,6 +137,7 @@ class ExamEdit extends Component
     {
         return view('livewire.exam-edit', [
             'course' => $this->exam->course,
+            'readiness' => $this->exam->questionReadiness(),
             'totalQuestions' => $this->getTotalQuestionsProperty(),
         ])->layout('layouts.portal');
     }
@@ -190,6 +191,12 @@ class ExamEdit extends Component
 
     public function assignQuestionSet()
     {
+        if ($this->exam->fresh()->status === 'active') {
+            session()->flash('error', 'Question-set configuration cannot be changed while an examination is active.');
+
+            return;
+        }
+
         $this->validate(['selectedQuestionSetId' => 'required|exists:question_sets,id']);
 
         // Check if already assigned
@@ -216,6 +223,12 @@ class ExamEdit extends Component
 
     public function removeQuestionSet($questionSetId)
     {
+        if ($this->exam->fresh()->status === 'active') {
+            session()->flash('error', 'Question-set configuration cannot be changed while an examination is active.');
+
+            return;
+        }
+
         $this->exam->questionSets()->detach($questionSetId);
         $this->loadAssignedQuestionSets();
 
@@ -228,6 +241,12 @@ class ExamEdit extends Component
 
     public function updateQuestionSetConfig($questionSetId)
     {
+        if ($this->exam->fresh()->status === 'active') {
+            session()->flash('error', 'Question-set configuration cannot be changed while an examination is active.');
+
+            return;
+        }
+
         $this->validate([
             "questionsToPickPerSet.{$questionSetId}" => ['nullable', 'integer', 'min:0'],
             "shuffleQuestionsPerSet.{$questionSetId}" => ['nullable', 'boolean'],

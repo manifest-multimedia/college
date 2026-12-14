@@ -147,6 +147,12 @@ class Exam extends Model
         // Add questions from question sets
         foreach ($this->questionSets as $questionSet) {
             $questionsToPick = $questionSet->pivot->questions_to_pick;
+            if ($questionsToPick) {
+                $questionsToPick = max(0, $questionsToPick - $existingInSet);
+                if ($questionsToPick === 0) {
+                    continue;
+                }
+            }
 
             if ($questionsToPick && $questionsToPick > 0) {
                 // Use the configured number of questions to pick
@@ -171,58 +177,22 @@ class Exam extends Model
     /**
      * Get dynamic questions for an exam session based on question set configuration.
      */
-    public function generateSessionQuestions($shuffle = true)
+    public function generateSessionQuestions($shuffle = true, array $excludedIdentities = [], array $existingIds = [])
     {
-        $sessionQuestions = collect();
-
-        // First, get questions directly assigned to the exam (backward compatibility)
-        $directQuestions = $this->questions()->with('options')->get();
-        if ($directQuestions->isNotEmpty()) {
-            $sessionQuestions = $sessionQuestions->merge($directQuestions);
+        $identity = fn ($question) => \App\Services\Exams\QuestionIdentity::fromText((string) $question->question_text);
+        $excluded = array_fill_keys($excludedIdentities, true);
+        $groups = [];
+        $direct = $this->questions()->with('options')->get();
+        $groups[] = ['questions' => $direct, 'quota' => $direct->count(), 'shuffle' => false];
+        foreach ($this->questionSets as $set) {
+            $questions = $set->questions()->with('options')->get();
+            $quota = $set->pivot->questions_to_pick ?: $questions->count();
+            $quota = max(0, $quota - $questions->whereIn('id', $existingIds)->count());
+            $groups[] = ['questions' => $questions, 'quota' => $quota, 'shuffle' => (bool) $set->pivot->shuffle_questions];
         }
 
-        // Then, get questions from question sets
-        foreach ($this->questionSets as $questionSet) {
-            $setQuestions = $questionSet->questions()->with('options')->get();
-
-            // Check if we need to pick a specific number of questions
-            $questionsToPick = $questionSet->pivot->questions_to_pick;
-
-            if ($questionsToPick && $questionsToPick < $setQuestions->count()) {
-                // Pick random questions from this set
-                $setQuestions = $setQuestions->random($questionsToPick);
-
-                // If shuffle is off, restore original order after random pick
-                if (! $questionSet->pivot->shuffle_questions) {
-                    $setQuestions = $setQuestions->sortBy('id')->values();
-                }
-            }
-
-            // Shuffle if configured
-            if ($questionSet->pivot->shuffle_questions) {
-                $setQuestions = $setQuestions->shuffle();
-            }
-
-            $sessionQuestions = $sessionQuestions->merge($setQuestions);
-        }
-
-        // Shuffling is handled per question set above.
-        // No global shuffle here — it would override per-set shuffle_questions=false.
-
-        // CRITICAL FIX: Respect questions_per_session limit to prevent excessive questions
-        // This ensures students don't see more questions than configured
-        if ($this->questions_per_session && $this->questions_per_session > 0) {
-            if ($sessionQuestions->count() > $this->questions_per_session) {
-                $sessionQuestions = $sessionQuestions->take($this->questions_per_session);
-
-                Log::info('Limited session questions to configured limit', [
-                    'exam_id' => $this->id,
-                    'total_available' => $sessionQuestions->count() + ($sessionQuestions->count() - $this->questions_per_session),
-                    'questions_per_session' => $this->questions_per_session,
-                    'returned_count' => $sessionQuestions->count(),
-                ]);
-            }
-        }
+        $sessionQuestions = (new \App\Services\Exams\UniqueQuestionSelector)
+            ->select($groups, $identity, $excluded, $shuffle, (int) $this->questions_per_session);
 
         return $sessionQuestions->values(); // Reset array keys
     }
@@ -308,6 +278,37 @@ class Exam extends Model
         return 'slug';
     }
 
+    public function questionReadiness(): array
+    {
+        $questions = $this->questions()->get();
+        foreach ($this->questionSets()->get() as $set) {
+            $questions = $questions->concat($set->questions()->get());
+        }
+        $questions = $questions->unique('id')->values();
+        $groups = $questions->groupBy(fn ($question) =>
+            \App\Services\Exams\QuestionIdentity::fromText((string) $question->question_text));
+        $target = (int) $this->questions_per_session;
+        $selectable = $this->generateSessionQuestions(false)->count();
+
+        return [
+            'records' => $questions->count(),
+            'unique' => $groups->count(),
+            'selectable' => $selectable,
+            'target' => $target,
+            'deficit' => max(0, $target - $selectable),
+            'ready' => $selectable > 0 && ($target <= 0 || $selectable >= $target),
+            'duplicates' => $groups->filter(fn ($group) => $group->count() > 1)->values(),
+        ];
+    }
+
+    public function hasSufficientUniqueQuestions(): bool
+    {
+        $target = (int) $this->questions_per_session;
+        $available = $this->generateSessionQuestions(false)->count();
+
+        return $available > 0 && ($target <= 0 || $available >= $target);
+    }
+
     /**
      * Dynamically evaluate and update the exam status based on current time and start/end dates.
      * Returns the current (and potentially updated) status.
@@ -327,7 +328,7 @@ class Exam extends Model
         }
         // If start_date has reached/passed and end_date has not passed
         elseif ($this->start_date && $now->greaterThanOrEqualTo($this->start_date)) {
-            if ($this->status === 'upcoming') {
+            if ($this->status === 'upcoming' && $this->hasSufficientUniqueQuestions()) {
                 $newStatus = 'active';
             }
         }
@@ -347,6 +348,15 @@ class Exam extends Model
      */
     protected static function booted(): void
     {
+        static::saving(function (Exam $exam) {
+            if ($exam->status === 'active' && ($exam->isDirty('status') || $exam->isDirty('questions_per_session'))
+                && ! $exam->hasSufficientUniqueQuestions()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'questions_per_session' => 'Insufficient unique questions for the configured examination paper.',
+                ]);
+            }
+        });
+
         static::retrieved(function (Exam $exam) {
             if ($exam->start_date || $exam->end_date) {
                 $exam->syncScheduleStatus();

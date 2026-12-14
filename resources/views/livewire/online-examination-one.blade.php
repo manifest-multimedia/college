@@ -41,7 +41,10 @@
                                     
                                 // For restored sessions, calculate actual restoration time (excluding catch-up time)
                                 $actualRestorationTime = $extraTime;
-                                if (($examSession->is_restored ?? false) && $examSession->restored_at && $examSession->started_at) {
+                                if ($examSession->resume_deadline_at && $examSession->restored_at) {
+                                    $actualRestorationTime = max(0, (int) ceil($examSession->restored_at->diffInSeconds($examSession->resume_deadline_at) / 60));
+                                    $actualRestorationTime += $extraTime - ($examSession->resume_base_extra_minutes ?? 0);
+                                } elseif (($examSession->is_restored ?? false) && $examSession->restored_at && $examSession->started_at) {
                                     $minutesFromStartToRestore = $examSession->started_at->diffInMinutes($examSession->restored_at);
                                     $catchUpTime = max(0, $minutesFromStartToRestore - $baseDuration);
                                     $actualRestorationTime = ceil(max(0, $extraTime - $catchUpTime));

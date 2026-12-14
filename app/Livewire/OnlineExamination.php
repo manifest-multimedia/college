@@ -263,14 +263,48 @@ class OnlineExamination extends Component
 
             $this->student_index = $this->student->student_id;
 
-            // Check for existing exam session
-            $existingSession = ExamSession::where('exam_id', $this->exam->id)
-                ->where('student_id', $this->user->id)
-                ->first();
+            // Serialize the first login for this user so concurrent V1 requests
+            // cannot create separate examination sessions.
+            $existingSession = null;
+            \Illuminate\Support\Facades\DB::transaction(function () use (&$existingSession) {
+                User::query()->whereKey($this->user->id)->lockForUpdate()->firstOrFail();
+                $existingSession = ExamSession::where('exam_id', $this->exam->id)
+                    ->where('student_id', $this->user->id)
+                    ->first();
+
+                if (! $existingSession) {
+                    $now = now();
+                    $token = session('exam_session_token') ?? Str::random(40);
+                    session(['exam_session_token' => $token]);
+                    $this->examSession = ExamSession::create([
+                        'exam_id' => $this->exam->id,
+                        'student_id' => $this->user->id,
+                        'started_at' => $now,
+                        'completed_at' => null,
+                        'extra_time_minutes' => 0,
+                        'extra_time_added_at' => null,
+                        'auto_submitted' => false,
+                        'session_token' => $token,
+                        'device_info' => $this->getDeviceInfo(),
+                        'last_activity' => $now,
+                    ]);
+                    app(\App\Services\Exams\SessionQuestionAssignment::class)->ensure($this->examSession);
+                }
+            }, 3);
 
             if ($existingSession) {
-                // Use the existing session
+                // Use the existing session. An approved restoration begins at
+                // the candidate's real exam entry, not at the admin's action.
                 $this->examSession = $existingSession;
+                $sessionToken = session('exam_session_token') ?? Str::random(40);
+                session(['exam_session_token' => $sessionToken]);
+                $deviceInfo = $this->getDeviceInfo();
+                if (! $this->examSession->isBeingAccessedFromDifferentDevice($sessionToken, $deviceInfo)
+                    || $this->examSession->device_mismatch_bypassed) {
+                    app(\App\Services\Exams\DeferredExamSessionRestoration::class)
+                        ->activate($this->examSession->id, $this->user->id);
+                    $this->examSession->refresh();
+                }
 
                 Log::info('Using existing exam session', [
                     'session_id' => $this->examSession->id,
@@ -284,35 +318,11 @@ class OnlineExamination extends Component
                     return;
                 }
             } else {
-                // Create a new exam session with current time as start time
-                $currentTime = now();
-                $examEndTime = $currentTime->copy()->addMinutes((int) $this->exam->duration);
-
-                // Get session token and device info
-                $sessionToken = session('exam_session_token') ?? Str::random(40);
-                session(['exam_session_token' => $sessionToken]);
-                $deviceInfo = $this->getDeviceInfo();
-
-                // Create a new session with the current time
-                $this->examSession = ExamSession::create([
-                    'exam_id' => $this->exam->id,
-                    'student_id' => $this->user->id,
-                    'started_at' => $currentTime,
-                    'completed_at' => null,
-                    'extra_time_minutes' => 0,
-                    'extra_time_added_at' => null,
-                    'auto_submitted' => false,
-                    'session_token' => $sessionToken,
-                    'device_info' => $deviceInfo,
-                    'last_activity' => $currentTime,
-                ]);
-
-                // Log the creation of a new exam session
+                // The session and complete paper were committed atomically above.
                 Log::info('New exam session created', [
                     'session_id' => $this->examSession->id,
                     'student_id' => $this->student->student_id,
-                    'exam_start' => $currentTime->toDateTimeString(),
-                    'device_info' => $deviceInfo,
+                    'exam_start' => $this->examSession->started_at?->toDateTimeString(),
                 ]);
             }
 
@@ -408,7 +418,7 @@ class OnlineExamination extends Component
     //             return [
     //                 'id' => $question->id,
     //                 'question' => $question->question_text,
-    //                 'options' => $question->options()->get()->toArray(),
+    //                 'options' => $question->options->toArray(),
     //                 'marks' => $question->mark,
     //             ];
     //         });
@@ -432,113 +442,12 @@ class OnlineExamination extends Component
                 ->pluck('question_id')
                 ->toArray();
 
-            // Check if this session already has defined questions from question sets
-            $existingSessionQuestions = \App\Models\ExamSessionQuestion::where('exam_session_id', $this->examSession->id)
-                ->orderBy('display_order')
-                ->with('question.options')
-                ->get();
-
-            if ($existingSessionQuestions->isNotEmpty()) {
-                // Check if session has incomplete question assignment and fix it
-                $isCompleted = $this->examSession->completed_at &&
-                               ! $this->examSession->completed_at->isFuture();
-
-                if (! $isCompleted && $this->examSession->hasIncompleteQuestionAssignment()) {
-                    // Use cache to prevent multiple regenerations within 5 minutes
-                    $cacheKey = "session_regen_{$this->examSession->id}";
-                    $lastRegen = Cache::get($cacheKey);
-
-                    if (! $lastRegen) {
-                        Log::warning('Detected incomplete question assignment for exam session', [
-                            'session_id' => $this->examSession->id,
-                            'student_id' => $this->student->student_id,
-                            'current_count' => $existingSessionQuestions->count(),
-                            'expected_count' => $this->exam->questions_per_session,
-                            'has_responses' => $this->examSession->responses()->exists(),
-                            'response_count' => $this->examSession->responses()->count(),
-                        ]);
-
-                        // Regenerate to fix the deficit
-                        $addedCount = $this->examSession->regenerateIncompleteQuestions();
-
-                        Log::info('Regenerated incomplete questions for exam session', [
-                            'session_id' => $this->examSession->id,
-                            'student_id' => $this->student->student_id,
-                            'questions_added' => $addedCount,
-                        ]);
-
-                        // Cache the regeneration to prevent repeated attempts
-                        Cache::put($cacheKey, now(), 300); // 5 minutes
-
-                        // Reload the session questions after regeneration
-                        $existingSessionQuestions = \App\Models\ExamSessionQuestion::where('exam_session_id', $this->examSession->id)
-                            ->orderBy('display_order')
-                            ->with('question.options')
-                            ->get();
-                    }
-                }
-
-                // Use the existing session questions for consistency
-                Log::info('Loading existing session questions', [
-                    'session_id' => $this->examSession->id,
-                    'student_id' => $this->student->student_id,
-                    'existing_count' => $existingSessionQuestions->count(),
-                ]);
-
-                $examQuestions = $existingSessionQuestions->pluck('question');
-
-                // Runtime validation: enforce limit even for existing sessions (data corruption defense)
-                $questionsPerSession = $this->exam->questions_per_session ?? $examQuestions->count();
-                if ($examQuestions->count() > $questionsPerSession) {
-                    Log::warning('Existing session has excess questions - enforcing limit at runtime', [
-                        'session_id' => $this->examSession->id,
-                        'existing_count' => $examQuestions->count(),
-                        'configured_limit' => $questionsPerSession,
-                    ]);
-                    $examQuestions = $examQuestions->take($questionsPerSession);
-                }
-            } else {
-                // Generate new session questions using question sets
-                Log::info('Generating new session questions from question sets', [
-                    'session_id' => $this->examSession->id,
-                    'student_id' => $this->student->student_id,
-                    'exam_has_question_sets' => $this->exam->questionSets()->exists(),
-                    'exam_has_direct_questions' => $this->exam->questions()->exists(),
-                ]);
-
-                // Use the exam model's generateSessionQuestions method which handles question sets properly
-                $examQuestions = $this->exam->generateSessionQuestions(true); // true for shuffling
-
-                // Strict enforcement: ensure we never exceed questions_per_session
-                $questionsPerSession = $this->exam->questions_per_session ?? $examQuestions->count();
-                if ($examQuestions->count() > $questionsPerSession) {
-                    Log::warning('Limited session questions during creation', [
-                        'session_id' => $this->examSession->id,
-                        'generated_count' => $examQuestions->count(),
-                        'configured_limit' => $questionsPerSession,
-                    ]);
-                    $examQuestions = $examQuestions->take($questionsPerSession);
-                }
-
-                // Double-check before storing - defense in depth
-                $questionsToStore = $examQuestions->take($questionsPerSession);
-
-                // Store these questions in exam_session_questions for consistency across page loads
-                $displayOrder = 1;
-                foreach ($questionsToStore as $question) {
-                    \App\Models\ExamSessionQuestion::create([
-                        'exam_session_id' => $this->examSession->id,
-                        'question_id' => $question->id,
-                        'display_order' => $displayOrder++,
-                    ]);
-                }
-
-                Log::info('Session questions generated and stored', [
-                    'session_id' => $this->examSession->id,
-                    'total_questions' => $questionsToStore->count(),
-                    'questions_per_session' => $questionsPerSession,
-                ]);
+            if (! $this->readOnlyMode) {
+                app(\App\Services\Exams\SessionQuestionAssignment::class)->ensure($this->examSession);
             }
+            $examQuestions = $this->examSession->sessionQuestions()
+                ->with(['question.options', 'question.attachments'])
+                ->get()->pluck('question');
 
             // Map the questions to the format expected by the view
             $this->questions = $examQuestions->map(function ($question) {
@@ -550,7 +459,7 @@ class OnlineExamination extends Component
                     'question' => $question->question_text,
                     'media' => $question->mediaAttachments(),
                     'table_data' => $question->tables->first()?->metadata,
-                    'options' => $question->options()->get()->toArray(),
+                    'options' => $question->options->toArray(),
                     'marks' => $question->mark,
                 ];
             })->values()->toArray();
@@ -571,30 +480,7 @@ class OnlineExamination extends Component
                 'trace' => $e->getTraceAsString(),
             ]);
 
-            // Fallback: if there's an error with question sets, try loading direct questions
-            try {
-                $fallbackQuestions = $this->exam->questions()->with('options')->get();
-                $this->questions = $fallbackQuestions->map(function ($question) {
-                    return [
-                        'id' => $question->id,
-                        'question' => $question->question_text,
-                    'media' => $question->mediaAttachments(),
-                    'table_data' => $question->tables->first()?->metadata,
-                        'options' => $question->options->toArray(),
-                        'marks' => $question->mark,
-                    ];
-                })->toArray();
-
-                Log::info('Using fallback direct questions', [
-                    'session_id' => $this->examSession->id,
-                    'fallback_count' => count($this->questions),
-                ]);
-            } catch (\Exception $fallbackError) {
-                Log::error('Fallback question loading also failed', [
-                    'error' => $fallbackError->getMessage(),
-                ]);
-                $this->questions = [];
-            }
+            throw $e;
         }
     }
 
@@ -858,14 +744,22 @@ class OnlineExamination extends Component
                 'ip_address' => request()->ip(),
             ]);
 
-            $score = $this->calculateScore();
+            // Serialize the final score with other saves/submissions. A delayed
+            // manual click must never undo an earlier automatic submission.
+            $score = \Illuminate\Support\Facades\DB::transaction(function () {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                if ((int) $locked->student_id !== (int) $this->user->id) {
+                    throw new \DomainException('Invalid examination session.');
+                }
+                if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
+                    return $locked->score;
+                }
+                $score = app(\App\Services\ResultsService::class)
+                    ->calculateOnlineExamScore($locked)['correct_answers'];
+                $locked->update(['completed_at' => now(), 'score' => $score, 'auto_submitted' => false]);
 
-            // Update the exam session with completion information
-            $this->examSession->update([
-                'completed_at' => now(),
-                'score' => $score,
-                'auto_submitted' => false, // Explicitly mark as manually submitted
-            ]);
+                return $score;
+            }, 3);
 
             // Log successful exam submission with detailed info
             Log::info('Exam manually submitted successfully', [
@@ -956,8 +850,8 @@ class OnlineExamination extends Component
             $extraTime = (int) $this->examSession->extra_time_minutes;
             $totalDuration = $examDuration + $extraTime;
 
-            // Calculate proper end time based on the actual start time
-            $adjustedCompletionTime = $startedAt->copy()->addMinutes($totalDuration);
+            // Use the authoritative deadline, including deferred restoration.
+            $adjustedCompletionTime = $this->examSession->adjusted_completion_time;
 
             // Set the values for the view
             $this->timerStart = $startedAt;
@@ -996,46 +890,45 @@ class OnlineExamination extends Component
     public function examTimeExpired()
     {
         try {
-            // Mark the exam as expired
-            $this->examExpired = true;
-            $this->timeExpiredAt = now();
+            $this->ensureRegisteredDeviceAccess();
+            $result = \Illuminate\Support\Facades\DB::transaction(function () {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                if ((int) $locked->student_id !== (int) $this->user->id) {
+                    throw new \DomainException('Invalid examination session.');
+                }
+                if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
+                    return ['success' => true, 'submittedAt' => $locked->completed_at->toIso8601String()];
+                }
+                $deadline = $locked->adjusted_completion_time;
+                if (! $deadline || now()->lt($deadline)) {
+                    return ['success' => false, 'error' => 'Examination time has not expired.'];
+                }
 
-            // Log the expiration
-            Log::info('Exam time expired - automatic submission triggered by timer component', [
-                'session_id' => $this->examSession->id,
-                'student_id' => $this->student->student_id,
-                'exam_id' => $this->exam->id,
-                'time' => $this->timeExpiredAt,
-            ]);
+                $submittedAt = now();
+                $score = app(\App\Services\ResultsService::class)
+                    ->calculateOnlineExamScore($locked)['correct_answers'];
+                $locked->update([
+                    'completed_at' => $submittedAt,
+                    'score' => $score,
+                    'auto_submitted' => true,
+                ]);
 
-            // Calculate and save the score
-            $score = $this->calculateScore();
+                return ['success' => true, 'submittedAt' => $submittedAt->toIso8601String()];
+            }, 3);
 
-            // Update the session with completion info
-            $this->examSession->update([
-                'completed_at' => $this->timeExpiredAt,
-                'score' => $score,
-                'auto_submitted' => true,
-            ]);
+            if ($result['success']) {
+                $this->examExpired = true;
+                $this->timeExpiredAt = now();
+            }
 
-            // Return status for the JS callback
-            return [
-                'success' => true,
-                'message' => 'Time expired! Your exam has been automatically submitted.',
-                'submittedAt' => $this->timeExpiredAt->toIso8601String(),
-            ];
-        } catch (\Exception $e) {
+            return $result;
+        } catch (\Throwable $e) {
             Log::error('Error handling exam expiration', [
                 'error' => $e->getMessage(),
                 'session_id' => $this->examSession->id ?? null,
-                'student_id' => $this->student->student_id ?? null,
             ]);
 
-            return [
-                'success' => false,
-                'error' => 'Failed to process exam submission.',
-                'errorDetails' => $e->getMessage(),
-            ];
+            return ['success' => false, 'error' => 'Failed to process exam submission.'];
         }
     }
 

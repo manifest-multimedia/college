@@ -5,7 +5,8 @@
     'hasExtraTime' => false,
     'extraTimeMinutes' => 0,
     'isRestored' => false,
-    'debug' => false
+    'debug' => false,
+    'deferSubmission' => false
 ])
 
 <div {{ $attributes->merge(['class' => 'exam-timer']) }}>
@@ -142,7 +143,14 @@ document.addEventListener('DOMContentLoaded', function() {
         debugElementId: 'timer-debug',
         submitCallback: function() {
             // This will be called when time expires
-            @this.call('examTimeExpired').then(() => {
+            @if ($deferSubmission)
+            window.dispatchEvent(new CustomEvent('exam-v2-time-expired'));
+            @else
+            @this.call('examTimeExpired').then(result => {
+                if (!result?.success) {
+                    console.warn('Server did not confirm examination expiry:', result);
+                    return;
+                }
                 console.log('Exam time expired event dispatched.');
                 
                 // Submit the exam form if exists
@@ -152,6 +160,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     submitBtn.click();
                 }
             });
+            @endif
         },
         extraTimeCallback: function(extraTime) {
             // The timer has already updated its end time in place. Do not reload
