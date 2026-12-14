@@ -408,7 +408,7 @@ class OnlineExamination extends Component
     //             return [
     //                 'id' => $question->id,
     //                 'question' => $question->question_text,
-    //                 'options' => $question->options()->get()->toArray(),
+    //                 'options' => $question->options->toArray(),
     //                 'marks' => $question->mark,
     //             ];
     //         });
@@ -432,113 +432,12 @@ class OnlineExamination extends Component
                 ->pluck('question_id')
                 ->toArray();
 
-            // Check if this session already has defined questions from question sets
-            $existingSessionQuestions = \App\Models\ExamSessionQuestion::where('exam_session_id', $this->examSession->id)
-                ->orderBy('display_order')
-                ->with('question.options')
-                ->get();
-
-            if ($existingSessionQuestions->isNotEmpty()) {
-                // Check if session has incomplete question assignment and fix it
-                $isCompleted = $this->examSession->completed_at &&
-                               ! $this->examSession->completed_at->isFuture();
-
-                if (! $isCompleted && $this->examSession->hasIncompleteQuestionAssignment()) {
-                    // Use cache to prevent multiple regenerations within 5 minutes
-                    $cacheKey = "session_regen_{$this->examSession->id}";
-                    $lastRegen = Cache::get($cacheKey);
-
-                    if (! $lastRegen) {
-                        Log::warning('Detected incomplete question assignment for exam session', [
-                            'session_id' => $this->examSession->id,
-                            'student_id' => $this->student->student_id,
-                            'current_count' => $existingSessionQuestions->count(),
-                            'expected_count' => $this->exam->questions_per_session,
-                            'has_responses' => $this->examSession->responses()->exists(),
-                            'response_count' => $this->examSession->responses()->count(),
-                        ]);
-
-                        // Regenerate to fix the deficit
-                        $addedCount = $this->examSession->regenerateIncompleteQuestions();
-
-                        Log::info('Regenerated incomplete questions for exam session', [
-                            'session_id' => $this->examSession->id,
-                            'student_id' => $this->student->student_id,
-                            'questions_added' => $addedCount,
-                        ]);
-
-                        // Cache the regeneration to prevent repeated attempts
-                        Cache::put($cacheKey, now(), 300); // 5 minutes
-
-                        // Reload the session questions after regeneration
-                        $existingSessionQuestions = \App\Models\ExamSessionQuestion::where('exam_session_id', $this->examSession->id)
-                            ->orderBy('display_order')
-                            ->with('question.options')
-                            ->get();
-                    }
-                }
-
-                // Use the existing session questions for consistency
-                Log::info('Loading existing session questions', [
-                    'session_id' => $this->examSession->id,
-                    'student_id' => $this->student->student_id,
-                    'existing_count' => $existingSessionQuestions->count(),
-                ]);
-
-                $examQuestions = $existingSessionQuestions->pluck('question');
-
-                // Runtime validation: enforce limit even for existing sessions (data corruption defense)
-                $questionsPerSession = $this->exam->questions_per_session ?? $examQuestions->count();
-                if ($examQuestions->count() > $questionsPerSession) {
-                    Log::warning('Existing session has excess questions - enforcing limit at runtime', [
-                        'session_id' => $this->examSession->id,
-                        'existing_count' => $examQuestions->count(),
-                        'configured_limit' => $questionsPerSession,
-                    ]);
-                    $examQuestions = $examQuestions->take($questionsPerSession);
-                }
-            } else {
-                // Generate new session questions using question sets
-                Log::info('Generating new session questions from question sets', [
-                    'session_id' => $this->examSession->id,
-                    'student_id' => $this->student->student_id,
-                    'exam_has_question_sets' => $this->exam->questionSets()->exists(),
-                    'exam_has_direct_questions' => $this->exam->questions()->exists(),
-                ]);
-
-                // Use the exam model's generateSessionQuestions method which handles question sets properly
-                $examQuestions = $this->exam->generateSessionQuestions(true); // true for shuffling
-
-                // Strict enforcement: ensure we never exceed questions_per_session
-                $questionsPerSession = $this->exam->questions_per_session ?? $examQuestions->count();
-                if ($examQuestions->count() > $questionsPerSession) {
-                    Log::warning('Limited session questions during creation', [
-                        'session_id' => $this->examSession->id,
-                        'generated_count' => $examQuestions->count(),
-                        'configured_limit' => $questionsPerSession,
-                    ]);
-                    $examQuestions = $examQuestions->take($questionsPerSession);
-                }
-
-                // Double-check before storing - defense in depth
-                $questionsToStore = $examQuestions->take($questionsPerSession);
-
-                // Store these questions in exam_session_questions for consistency across page loads
-                $displayOrder = 1;
-                foreach ($questionsToStore as $question) {
-                    \App\Models\ExamSessionQuestion::create([
-                        'exam_session_id' => $this->examSession->id,
-                        'question_id' => $question->id,
-                        'display_order' => $displayOrder++,
-                    ]);
-                }
-
-                Log::info('Session questions generated and stored', [
-                    'session_id' => $this->examSession->id,
-                    'total_questions' => $questionsToStore->count(),
-                    'questions_per_session' => $questionsPerSession,
-                ]);
+            if (! $this->readOnlyMode) {
+                app(\App\Services\Exams\SessionQuestionAssignment::class)->ensure($this->examSession);
             }
+            $examQuestions = $this->examSession->sessionQuestions()
+                ->with(['question.options', 'question.attachments'])
+                ->get()->pluck('question');
 
             // Map the questions to the format expected by the view
             $this->questions = $examQuestions->map(function ($question) {
@@ -550,7 +449,7 @@ class OnlineExamination extends Component
                     'question' => $question->question_text,
                     'media' => $question->mediaAttachments(),
                     'table_data' => $question->tables->first()?->metadata,
-                    'options' => $question->options()->get()->toArray(),
+                    'options' => $question->options->toArray(),
                     'marks' => $question->mark,
                 ];
             })->values()->toArray();
@@ -571,30 +470,7 @@ class OnlineExamination extends Component
                 'trace' => $e->getTraceAsString(),
             ]);
 
-            // Fallback: if there's an error with question sets, try loading direct questions
-            try {
-                $fallbackQuestions = $this->exam->questions()->with('options')->get();
-                $this->questions = $fallbackQuestions->map(function ($question) {
-                    return [
-                        'id' => $question->id,
-                        'question' => $question->question_text,
-                    'media' => $question->mediaAttachments(),
-                    'table_data' => $question->tables->first()?->metadata,
-                        'options' => $question->options->toArray(),
-                        'marks' => $question->mark,
-                    ];
-                })->toArray();
-
-                Log::info('Using fallback direct questions', [
-                    'session_id' => $this->examSession->id,
-                    'fallback_count' => count($this->questions),
-                ]);
-            } catch (\Exception $fallbackError) {
-                Log::error('Fallback question loading also failed', [
-                    'error' => $fallbackError->getMessage(),
-                ]);
-                $this->questions = [];
-            }
+            throw $e;
         }
     }
 

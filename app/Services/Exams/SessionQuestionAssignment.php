@@ -9,12 +9,12 @@ use Illuminate\Support\Facades\Log;
 
 final class SessionQuestionAssignment
 {
-    public function ensure(ExamSession $session): void
+    public function ensure(ExamSession $session): int
     {
-        DB::transaction(function () use ($session) {
+        return DB::transaction(function () use ($session) {
             $locked = ExamSession::query()->lockForUpdate()->findOrFail($session->id);
             if ($locked->completed_at) {
-                return;
+                return 0;
             }
 
             $rows = $locked->sessionQuestions()->with('question')->orderBy('display_order')->get();
@@ -25,7 +25,7 @@ final class SessionQuestionAssignment
                 throw new \Symfony\Component\HttpKernel\Exception\HttpException(409, 'Examination question assignment requires administrator review.');
             }
             if ($rows->isNotEmpty() && ($target <= 0 || $rows->count() === $target)) {
-                return;
+                return 0;
             }
             $candidates = $locked->exam->generateSessionQuestions(true, $identities->all(), $rows->pluck('question_id')->all());
             $needed = $target > 0 ? $target - $rows->count() : $candidates->count();
@@ -40,6 +40,8 @@ final class SessionQuestionAssignment
                 $insert[] = ['exam_session_id' => $locked->id, 'question_id' => $question->id, 'display_order' => ++$order, 'created_at' => $now, 'updated_at' => $now];
             }
             ExamSessionQuestion::insert($insert);
+
+            return count($insert);
         }, 3);
     }
 }
