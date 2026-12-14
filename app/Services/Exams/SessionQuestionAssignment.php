@@ -22,9 +22,12 @@ final class SessionQuestionAssignment
             $rows = $locked->sessionQuestions()->with('question')->orderBy('display_order')->get();
             $target = (int) $locked->exam->questions_per_session;
             $identities = $rows->map(fn ($row) => QuestionIdentity::fromText((string) $row->question?->question_text));
-            if ($rows->contains(fn ($row) => !$row->question) || $identities->unique()->count() !== $rows->count() || ($target > 0 && $rows->count() > $target)) {
+            if ($rows->contains(fn ($row) => !$row->question) || ($target > 0 && $rows->count() > $target)) {
                 Log::error('Exam assignment requires administrator review', ['session_id' => $locked->id]);
                 throw new \Symfony\Component\HttpKernel\Exception\HttpException(409, 'Examination question assignment requires administrator review.');
+            }
+            if ($identities->unique()->count() !== $rows->count()) {
+                Log::warning('Preserving existing duplicate examination question content', ['session_id' => $locked->id]);
             }
             if ($rows->isNotEmpty() && ($target <= 0 || $rows->count() === $target)) {
                 return 0;
