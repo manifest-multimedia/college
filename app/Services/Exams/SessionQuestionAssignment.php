@@ -13,7 +13,9 @@ final class SessionQuestionAssignment
     {
         return DB::transaction(function () use ($session) {
             $locked = ExamSession::query()->lockForUpdate()->findOrFail($session->id);
-            if ($locked->completed_at) {
+            // A future completion time with auto-submission disabled is the
+            // legacy restoration marker: the candidate may still be writing.
+            if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
                 return 0;
             }
 

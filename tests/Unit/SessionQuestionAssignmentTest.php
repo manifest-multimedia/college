@@ -29,7 +29,7 @@ class SessionQuestionAssignmentTest extends TestCase
         Facade::setFacadeApplication($container);
         $schema = $capsule->schema();
         $schema->create('exams', function(Blueprint $t){$t->increments('id');$t->integer('questions_per_session');$t->string('status')->default('upcoming');$t->timestamp('start_date')->nullable();$t->timestamp('end_date')->nullable();});
-        $schema->create('exam_sessions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id');$t->timestamp('completed_at')->nullable();});
+        $schema->create('exam_sessions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id');$t->timestamp('completed_at')->nullable();$t->boolean('auto_submitted')->default(false);});
         $schema->create('questions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id')->nullable();$t->integer('question_set_id')->nullable();$t->text('question_text');});
         $schema->create('options', function(Blueprint $t){$t->increments('id');$t->integer('question_id');});
         $schema->create('question_sets', function(Blueprint $t){$t->increments('id');$t->softDeletes();});
@@ -78,6 +78,20 @@ class SessionQuestionAssignmentTest extends TestCase
     public function test_completed_session_is_not_modified(): void
     {
         DB::table('exam_sessions')->update(['completed_at'=>'2026-12-14 10:00:00']);
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        $this->assertSame(0, ExamSessionQuestion::count());
+    }
+
+    public function test_restored_session_with_future_completion_receives_full_paper(): void
+    {
+        DB::table('exam_sessions')->update(['completed_at' => now()->addHour()->toDateTimeString(), 'auto_submitted' => false]);
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        $this->assertSame(160, ExamSessionQuestion::count());
+    }
+
+    public function test_auto_submitted_session_with_future_completion_is_not_modified(): void
+    {
+        DB::table('exam_sessions')->update(['completed_at' => now()->addHour()->toDateTimeString(), 'auto_submitted' => true]);
         (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
         $this->assertSame(0, ExamSessionQuestion::count());
     }

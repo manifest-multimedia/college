@@ -263,10 +263,34 @@ class OnlineExamination extends Component
 
             $this->student_index = $this->student->student_id;
 
-            // Check for existing exam session
-            $existingSession = ExamSession::where('exam_id', $this->exam->id)
-                ->where('student_id', $this->user->id)
-                ->first();
+            // Serialize the first login for this user so concurrent V1 requests
+            // cannot create separate examination sessions.
+            $existingSession = null;
+            \Illuminate\Support\Facades\DB::transaction(function () use (&$existingSession) {
+                User::query()->whereKey($this->user->id)->lockForUpdate()->firstOrFail();
+                $existingSession = ExamSession::where('exam_id', $this->exam->id)
+                    ->where('student_id', $this->user->id)
+                    ->first();
+
+                if (! $existingSession) {
+                    $now = now();
+                    $token = session('exam_session_token') ?? Str::random(40);
+                    session(['exam_session_token' => $token]);
+                    $this->examSession = ExamSession::create([
+                        'exam_id' => $this->exam->id,
+                        'student_id' => $this->user->id,
+                        'started_at' => $now,
+                        'completed_at' => null,
+                        'extra_time_minutes' => 0,
+                        'extra_time_added_at' => null,
+                        'auto_submitted' => false,
+                        'session_token' => $token,
+                        'device_info' => $this->getDeviceInfo(),
+                        'last_activity' => $now,
+                    ]);
+                    app(\App\Services\Exams\SessionQuestionAssignment::class)->ensure($this->examSession);
+                }
+            }, 3);
 
             if ($existingSession) {
                 // Use the existing session
@@ -284,35 +308,11 @@ class OnlineExamination extends Component
                     return;
                 }
             } else {
-                // Create a new exam session with current time as start time
-                $currentTime = now();
-                $examEndTime = $currentTime->copy()->addMinutes((int) $this->exam->duration);
-
-                // Get session token and device info
-                $sessionToken = session('exam_session_token') ?? Str::random(40);
-                session(['exam_session_token' => $sessionToken]);
-                $deviceInfo = $this->getDeviceInfo();
-
-                // Create a new session with the current time
-                $this->examSession = ExamSession::create([
-                    'exam_id' => $this->exam->id,
-                    'student_id' => $this->user->id,
-                    'started_at' => $currentTime,
-                    'completed_at' => null,
-                    'extra_time_minutes' => 0,
-                    'extra_time_added_at' => null,
-                    'auto_submitted' => false,
-                    'session_token' => $sessionToken,
-                    'device_info' => $deviceInfo,
-                    'last_activity' => $currentTime,
-                ]);
-
-                // Log the creation of a new exam session
+                // The session and complete paper were committed atomically above.
                 Log::info('New exam session created', [
                     'session_id' => $this->examSession->id,
                     'student_id' => $this->student->student_id,
-                    'exam_start' => $currentTime->toDateTimeString(),
-                    'device_info' => $deviceInfo,
+                    'exam_start' => $this->examSession->started_at?->toDateTimeString(),
                 ]);
             }
 
