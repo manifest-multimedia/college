@@ -179,71 +179,20 @@ class Exam extends Model
      */
     public function generateSessionQuestions($shuffle = true, array $excludedIdentities = [], array $existingIds = [])
     {
-        $sessionQuestions = collect();
-        $seen = array_fill_keys($excludedIdentities, true);
         $identity = fn ($question) => \App\Services\Exams\QuestionIdentity::fromText((string) $question->question_text);
-        $unique = function ($questions) use (&$seen, $identity) {
-            return $questions->reject(fn ($question) => isset($seen[$identity($question)]))
-                ->unique($identity)->values();
-        };
-        $remember = function ($questions) use (&$seen, $identity) {
-            foreach ($questions as $question) {
-                $seen[$identity($question)] = true;
-            }
-        };
-
-        // First, get questions directly assigned to the exam (backward compatibility)
-        $directQuestions = $unique($this->questions()->with('options')->get());
-        $remember($directQuestions);
-        if ($directQuestions->isNotEmpty()) {
-            $sessionQuestions = $sessionQuestions->merge($directQuestions);
+        $excluded = array_fill_keys($excludedIdentities, true);
+        $groups = [];
+        $direct = $this->questions()->with('options')->get();
+        $groups[] = ['questions' => $direct, 'quota' => $direct->count(), 'shuffle' => false];
+        foreach ($this->questionSets as $set) {
+            $questions = $set->questions()->with('options')->get();
+            $quota = $set->pivot->questions_to_pick ?: $questions->count();
+            $quota = max(0, $quota - $questions->whereIn('id', $existingIds)->count());
+            $groups[] = ['questions' => $questions, 'quota' => $quota, 'shuffle' => (bool) $set->pivot->shuffle_questions];
         }
 
-        // Then, get questions from question sets
-        foreach ($this->questionSets as $questionSet) {
-            $setQuestions = $questionSet->questions()->with('options')->get();
-            $existingInSet = $setQuestions->whereIn('id', $existingIds)->count();
-            $setQuestions = $unique($setQuestions);
-
-            // Check if we need to pick a specific number of questions
-            $questionsToPick = $questionSet->pivot->questions_to_pick;
-
-            if ($questionsToPick && $questionsToPick < $setQuestions->count()) {
-                // Pick random questions from this set
-                $setQuestions = $setQuestions->random($questionsToPick);
-
-                // If shuffle is off, restore original order after random pick
-                if (! $questionSet->pivot->shuffle_questions) {
-                    $setQuestions = $setQuestions->sortBy('id')->values();
-                }
-            }
-
-            // Shuffle if configured
-            if ($questionSet->pivot->shuffle_questions) {
-                $setQuestions = $setQuestions->shuffle();
-            }
-
-            $remember($setQuestions);
-            $sessionQuestions = $sessionQuestions->merge($setQuestions);
-        }
-
-        // Shuffling is handled per question set above.
-        // No global shuffle here — it would override per-set shuffle_questions=false.
-
-        // CRITICAL FIX: Respect questions_per_session limit to prevent excessive questions
-        // This ensures students don't see more questions than configured
-        if ($this->questions_per_session && $this->questions_per_session > 0) {
-            if ($sessionQuestions->count() > $this->questions_per_session) {
-                $sessionQuestions = $sessionQuestions->take($this->questions_per_session);
-
-                Log::info('Limited session questions to configured limit', [
-                    'exam_id' => $this->id,
-                    'total_available' => $sessionQuestions->count() + ($sessionQuestions->count() - $this->questions_per_session),
-                    'questions_per_session' => $this->questions_per_session,
-                    'returned_count' => $sessionQuestions->count(),
-                ]);
-            }
-        }
+        $sessionQuestions = (new \App\Services\Exams\UniqueQuestionSelector)
+            ->select($groups, $identity, $excluded, $shuffle, (int) $this->questions_per_session);
 
         return $sessionQuestions->values(); // Reset array keys
     }

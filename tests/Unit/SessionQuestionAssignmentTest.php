@@ -96,4 +96,20 @@ class SessionQuestionAssignmentTest extends TestCase
         (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
         $this->assertSame([1,2,4,5], ExamSessionQuestion::orderBy('question_id')->pluck('question_id')->all());
     }
+
+    public function test_selection_reassigns_overlapping_content_to_satisfy_both_quotas(): void
+    {
+        DB::table('questions')->delete();
+        DB::table('exams')->update(['questions_per_session'=>2]);
+        foreach ([1,2] as $id) {
+            DB::table('question_sets')->insert(['id'=>$id]);
+            DB::table('exam_question_set')->insert(['exam_id'=>1,'question_set_id'=>$id,'questions_to_pick'=>1]);
+        }
+        foreach ([[1,1,'A'],[2,1,'B'],[3,2,'a']] as [$id,$set,$text]) {
+            DB::table('questions')->insert(['id'=>$id,'question_set_id'=>$set,'question_text'=>$text]);
+        }
+        for ($i=0; $i<30; $i++) {
+            $this->assertSame([2,3], Exam::findOrFail(1)->generateSessionQuestions(true)->pluck('id')->all());
+        }
+    }
 }
