@@ -28,7 +28,7 @@ class SessionQuestionAssignmentTest extends TestCase
         Facade::clearResolvedInstances();
         Facade::setFacadeApplication($container);
         $schema = $capsule->schema();
-        $schema->create('exams', function(Blueprint $t){$t->increments('id');$t->integer('questions_per_session');});
+        $schema->create('exams', function(Blueprint $t){$t->increments('id');$t->integer('questions_per_session');$t->string('status')->default('upcoming');$t->timestamp('start_date')->nullable();$t->timestamp('end_date')->nullable();});
         $schema->create('exam_sessions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id');$t->timestamp('completed_at')->nullable();});
         $schema->create('questions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id')->nullable();$t->integer('question_set_id')->nullable();$t->text('question_text');});
         $schema->create('options', function(Blueprint $t){$t->increments('id');$t->integer('question_id');});
@@ -170,5 +170,19 @@ class SessionQuestionAssignmentTest extends TestCase
         $this->assertSame(158,$report['issues'][0]['deficit']);
         $this->assertSame(1,$report['issues'][0]['duplicates']);
         $this->assertSame(2,ExamSessionQuestion::count());
+    }
+
+    public function test_question_with_assignment_history_cannot_be_edited(): void
+    {
+        DB::table('exam_session_questions')->insert(['exam_session_id'=>1,'question_id'=>1,'display_order'=>1]);
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        \App\Services\Exams\QuestionBankProtection::assertQuestionMutable(\App\Models\Question::findOrFail(1));
+    }
+
+    public function test_active_exam_question_cannot_be_edited_before_assignment(): void
+    {
+        DB::table('exams')->update(['status'=>'active']);
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        \App\Services\Exams\QuestionBankProtection::assertQuestionMutable(\App\Models\Question::findOrFail(1));
     }
 }

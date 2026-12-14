@@ -574,6 +574,8 @@ class QuestionBank extends Component
             return;
         }
 
+        \App\Services\Exams\QuestionBankProtection::assertScopeMutable(null, $questionSet->id);
+        \App\Services\Exams\QuestionBankProtection::assertIdsMutable($questionSet->questions()->pluck('id')->all());
         $questionSet->delete();
         session()->flash('message', 'Question set deleted successfully.');
         $this->loadAllQuestionSets();
@@ -671,6 +673,7 @@ class QuestionBank extends Component
             return;
         }
 
+        \App\Services\Exams\QuestionBankProtection::assertIdsMutable($this->selectedQuestions);
         Question::whereIn('id', $this->selectedQuestions)->delete();
 
         session()->flash('message', count($this->selectedQuestions).' questions deleted successfully.');
@@ -688,6 +691,8 @@ class QuestionBank extends Component
             return;
         }
 
+        \App\Services\Exams\QuestionBankProtection::assertScopeMutable(null, $this->targetQuestionSetForMove);
+        \App\Services\Exams\QuestionBankProtection::assertIdsMutable($this->selectedQuestions);
         Question::whereIn('id', $this->selectedQuestions)
             ->update([
                 'question_set_id' => $this->targetQuestionSetForMove,
@@ -710,6 +715,7 @@ class QuestionBank extends Component
             return;
         }
 
+        \App\Services\Exams\QuestionBankProtection::assertIdsMutable($this->selectedQuestions);
         Question::whereIn('id', $this->selectedQuestions)
             ->update(['difficulty_level' => $difficulty]);
 

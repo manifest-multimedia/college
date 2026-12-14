@@ -346,6 +346,7 @@ class QuestionSetQuestionController extends Controller
         try {
             DB::beginTransaction();
 
+            \App\Services\Exams\QuestionBankProtection::assertQuestionMutable($question);
             // Delete options first (due to foreign key constraint)
             $question->options()->delete();
 
