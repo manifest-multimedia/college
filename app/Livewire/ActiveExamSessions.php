@@ -98,7 +98,10 @@ class ActiveExamSessions extends Component
                 // For restored sessions, try to separate the "catch-up" time from actual extra time
                 // The actual extra time for display is what extends beyond the original duration
                 $displayExtraTime = $totalExtraTime;
-                if ($session->is_restored && $session->restored_at && $session->started_at) {
+                if ($session->resume_deadline_at && $session->restored_at) {
+                    $displayExtraTime = max(0, (int) ceil($session->restored_at->diffInSeconds($session->resume_deadline_at) / 60));
+                    $displayExtraTime += $totalExtraTime - ($session->resume_base_extra_minutes ?? 0);
+                } elseif ($session->is_restored && $session->restored_at && $session->started_at) {
                     // Calculate how much time passed from start to restoration
                     $minutesFromStartToRestore = $session->started_at->diffInMinutes($session->restored_at);
                     // The "catch-up" time needed = (time from start to restore) - base duration

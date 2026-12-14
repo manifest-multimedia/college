@@ -146,7 +146,11 @@ document.addEventListener('DOMContentLoaded', function() {
             @if ($deferSubmission)
             window.dispatchEvent(new CustomEvent('exam-v2-time-expired'));
             @else
-            @this.call('examTimeExpired').then(() => {
+            @this.call('examTimeExpired').then(result => {
+                if (!result?.success) {
+                    console.warn('Server did not confirm examination expiry:', result);
+                    return;
+                }
                 console.log('Exam time expired event dispatched.');
                 
                 // Submit the exam form if exists

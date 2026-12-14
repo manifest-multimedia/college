@@ -441,17 +441,36 @@
                                         </div>
                                         <div class="mb-3">
                                             <label class="text-muted fs-7 d-block">Adjusted End Time:</label>
-                                            <span class="fs-6 fw-semibold">{{ $viewingSession->adjustedCompletionTime->format('M d, Y g:i A') }}</span>
+                                            @if($pendingRestoration)
+                                                <span class="text-muted">Starts when the student opens the paper</span>
+                                            @else
+                                                <span class="fs-6 fw-semibold">{{ $viewingSession->adjustedCompletionTime->format('M d, Y g:i A') }}</span>
+                                            @endif
                                         </div>
                                     </div>
                                 </div>
                                 
+                                @if($pendingRestoration)
+                                    <div class="alert alert-info mt-3 mb-2">
+                                        <strong>Awaiting student entry</strong> — {{ $pendingRestoration->minutes }} minutes approved.
+                                        The timer has not started. It begins when the student opens the paper, subject to the examination closing time.
+                                    </div>
+                                @elseif($viewingSession->resume_deadline_at && !$viewingSession->completed_at)
+                                    <div class="alert alert-info mt-3 mb-2">
+                                        <strong>Restored session active.</strong>
+                                        Resumed {{ $viewingSession->restored_at?->format('M d, Y g:i A') }};
+                                        effective deadline {{ $viewingSession->adjustedCompletionTime->format('M d, Y g:i A') }}.
+                                    </div>
+                                @endif
+
                                 <div class="row mt-3">
                                     <div class="col-12">
                                         <div class="d-flex align-items-center mb-2">
                                             <div class="me-4">
                                                 <label class="text-muted fs-7 d-block">Exam Status:</label>
-                                                @if($viewingSession->completed_at && $viewingSession->completed_at->isPast())
+                                                @if($pendingRestoration)
+                                                    <span class="badge bg-info text-dark">Awaiting Student</span>
+                                                @elseif($viewingSession->completed_at && $viewingSession->completed_at->isPast())
                                                     <span class="badge bg-danger">Completed</span>
                                                 @elseif(now()->gt($viewingSession->adjustedCompletionTime))
                                                     <span class="badge bg-danger">Time Expired</span>
@@ -575,7 +594,7 @@
                                             @error('restoreMinutes') 
                                                 <div class="invalid-feedback">{{ $message }}</div>
                                             @enderror
-                                            <div class="form-text">How many minutes should the student have to complete the exam?</div>
+                                            <div class="form-text">Minutes begin when the student opens their examination paper. The exam closing time still applies.</div>
                                         </div>
                                     </div>
                                     
@@ -733,7 +752,7 @@
                             @error('individualResumeMinutes') 
                                 <div class="invalid-feedback">{{ $message }}</div>
                             @enderror
-                            <div class="form-text">Minimum: 5 minutes, Maximum: 120 minutes</div>
+                            <div class="form-text">5–120 minutes, starting when the student opens the paper (subject to the exam closing time).</div>
                         </div>
                         
                         <div class="mb-3">
@@ -798,7 +817,7 @@
                             @error('bulkResumeMinutes') 
                                 <div class="invalid-feedback">{{ $message }}</div>
                             @enderror
-                            <div class="form-text">Minimum: 5 minutes, Maximum: 120 minutes</div>
+                            <div class="form-text">5–120 minutes, starting when the student opens the paper (subject to the exam closing time).</div>
                         </div>
                         
                         <div class="mb-3">

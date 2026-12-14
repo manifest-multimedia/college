@@ -293,8 +293,18 @@ class OnlineExamination extends Component
             }, 3);
 
             if ($existingSession) {
-                // Use the existing session
+                // Use the existing session. An approved restoration begins at
+                // the candidate's real exam entry, not at the admin's action.
                 $this->examSession = $existingSession;
+                $sessionToken = session('exam_session_token') ?? Str::random(40);
+                session(['exam_session_token' => $sessionToken]);
+                $deviceInfo = $this->getDeviceInfo();
+                if (! $this->examSession->isBeingAccessedFromDifferentDevice($sessionToken, $deviceInfo)
+                    || $this->examSession->device_mismatch_bypassed) {
+                    app(\App\Services\Exams\DeferredExamSessionRestoration::class)
+                        ->activate($this->examSession->id, $this->user->id);
+                    $this->examSession->refresh();
+                }
 
                 Log::info('Using existing exam session', [
                     'session_id' => $this->examSession->id,
@@ -734,14 +744,22 @@ class OnlineExamination extends Component
                 'ip_address' => request()->ip(),
             ]);
 
-            $score = $this->calculateScore();
+            // Serialize the final score with other saves/submissions. A delayed
+            // manual click must never undo an earlier automatic submission.
+            $score = \Illuminate\Support\Facades\DB::transaction(function () {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                if ((int) $locked->student_id !== (int) $this->user->id) {
+                    throw new \DomainException('Invalid examination session.');
+                }
+                if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
+                    return $locked->score;
+                }
+                $score = app(\App\Services\ResultsService::class)
+                    ->calculateOnlineExamScore($locked)['correct_answers'];
+                $locked->update(['completed_at' => now(), 'score' => $score, 'auto_submitted' => false]);
 
-            // Update the exam session with completion information
-            $this->examSession->update([
-                'completed_at' => now(),
-                'score' => $score,
-                'auto_submitted' => false, // Explicitly mark as manually submitted
-            ]);
+                return $score;
+            }, 3);
 
             // Log successful exam submission with detailed info
             Log::info('Exam manually submitted successfully', [
@@ -832,8 +850,8 @@ class OnlineExamination extends Component
             $extraTime = (int) $this->examSession->extra_time_minutes;
             $totalDuration = $examDuration + $extraTime;
 
-            // Calculate proper end time based on the actual start time
-            $adjustedCompletionTime = $startedAt->copy()->addMinutes($totalDuration);
+            // Use the authoritative deadline, including deferred restoration.
+            $adjustedCompletionTime = $this->examSession->adjusted_completion_time;
 
             // Set the values for the view
             $this->timerStart = $startedAt;
@@ -872,46 +890,45 @@ class OnlineExamination extends Component
     public function examTimeExpired()
     {
         try {
-            // Mark the exam as expired
-            $this->examExpired = true;
-            $this->timeExpiredAt = now();
+            $this->ensureRegisteredDeviceAccess();
+            $result = \Illuminate\Support\Facades\DB::transaction(function () {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                if ((int) $locked->student_id !== (int) $this->user->id) {
+                    throw new \DomainException('Invalid examination session.');
+                }
+                if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
+                    return ['success' => true, 'submittedAt' => $locked->completed_at->toIso8601String()];
+                }
+                $deadline = $locked->adjusted_completion_time;
+                if (! $deadline || now()->lt($deadline)) {
+                    return ['success' => false, 'error' => 'Examination time has not expired.'];
+                }
 
-            // Log the expiration
-            Log::info('Exam time expired - automatic submission triggered by timer component', [
-                'session_id' => $this->examSession->id,
-                'student_id' => $this->student->student_id,
-                'exam_id' => $this->exam->id,
-                'time' => $this->timeExpiredAt,
-            ]);
+                $submittedAt = now();
+                $score = app(\App\Services\ResultsService::class)
+                    ->calculateOnlineExamScore($locked)['correct_answers'];
+                $locked->update([
+                    'completed_at' => $submittedAt,
+                    'score' => $score,
+                    'auto_submitted' => true,
+                ]);
 
-            // Calculate and save the score
-            $score = $this->calculateScore();
+                return ['success' => true, 'submittedAt' => $submittedAt->toIso8601String()];
+            }, 3);
 
-            // Update the session with completion info
-            $this->examSession->update([
-                'completed_at' => $this->timeExpiredAt,
-                'score' => $score,
-                'auto_submitted' => true,
-            ]);
+            if ($result['success']) {
+                $this->examExpired = true;
+                $this->timeExpiredAt = now();
+            }
 
-            // Return status for the JS callback
-            return [
-                'success' => true,
-                'message' => 'Time expired! Your exam has been automatically submitted.',
-                'submittedAt' => $this->timeExpiredAt->toIso8601String(),
-            ];
-        } catch (\Exception $e) {
+            return $result;
+        } catch (\Throwable $e) {
             Log::error('Error handling exam expiration', [
                 'error' => $e->getMessage(),
                 'session_id' => $this->examSession->id ?? null,
-                'student_id' => $this->student->student_id ?? null,
             ]);
 
-            return [
-                'success' => false,
-                'error' => 'Failed to process exam submission.',
-                'errorDetails' => $e->getMessage(),
-            ];
+            return ['success' => false, 'error' => 'Failed to process exam submission.'];
         }
     }
 

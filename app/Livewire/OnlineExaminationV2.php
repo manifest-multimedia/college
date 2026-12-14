@@ -9,7 +9,6 @@ use App\Models\Question;
 use App\Models\Response;
 use App\Models\Student;
 use App\Models\User;
-use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Livewire\Attributes\On;
@@ -115,6 +114,16 @@ class OnlineExaminationV2 extends Component
                 app(\App\Services\Exams\SessionQuestionAssignment::class)->ensure($this->examSession);
                 $this->examSession->update(['started_at' => now()]);
             } else {
+                $sessionToken = session('exam_session_token') ?? \Illuminate\Support\Str::random(40);
+                session(['exam_session_token' => $sessionToken]);
+                $deviceInfo = json_encode((new DeviceDetector)->getDeviceInfo());
+                // Never start a waiting restoration on a conflicting device.
+                if (! $this->examSession->isBeingAccessedFromDifferentDevice($sessionToken, $deviceInfo)
+                    || $this->examSession->device_mismatch_bypassed) {
+                    app(\App\Services\Exams\DeferredExamSessionRestoration::class)
+                        ->activate($this->examSession->id, $this->user->id);
+                    $this->examSession->refresh();
+                }
                 $this->validateDeviceAndSession();
             }
         }, 3);
@@ -464,19 +473,12 @@ class OnlineExaminationV2 extends Component
             return 0;
         }
 
-        $examDuration = (int) $this->exam->duration;
-        $extraTime = (int) ($this->examSession->extra_time_minutes ?? 0);
-        $totalDuration = $examDuration + $extraTime;
-
-        $startTime = Carbon::parse($this->examSession->started_at);
-        $endTime = $startTime->copy()->addMinutes($totalDuration);
-        $now = Carbon::now();
-
-        if ($now->greaterThanOrEqualTo($endTime)) {
+        $endTime = $this->examSession->adjusted_completion_time;
+        if (! $endTime || ($this->examSession->completed_at && ! $this->examSession->completed_at->isFuture())) {
             return 0;
         }
 
-        return $now->diffInSeconds($endTime);
+        return max(0, (int) now()->diffInSeconds($endTime, false));
     }
 
     #[On('auto-submit')]

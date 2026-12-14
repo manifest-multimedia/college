@@ -18,6 +18,8 @@ class ExamSession extends Model
         'auto_submitted',
         'is_restored',
         'restored_at',
+        'resume_deadline_at',
+        'resume_base_extra_minutes',
         'extra_time_minutes',
         'extra_time_added_by',
         'extra_time_added_at',
@@ -31,6 +33,8 @@ class ExamSession extends Model
         'completed_at' => 'datetime',
         'extra_time_added_at' => 'datetime',
         'restored_at' => 'datetime',
+        'resume_deadline_at' => 'datetime',
+        'resume_base_extra_minutes' => 'integer',
         'last_activity' => 'datetime',
         'score' => 'integer',
         'extra_time_minutes' => 'integer',
@@ -121,6 +125,21 @@ class ExamSession extends Model
     {
         if (! $this->started_at) {
             return null;
+        }
+
+        // An administrator can stage a restoration without starting its timer.
+        // Once the candidate actually resumes, this exact server-side deadline
+        // takes precedence over the original start time. Subsequent extra-time
+        // adjustments still apply to the restored session.
+        if ($this->resume_deadline_at && (! $this->completed_at || $this->completed_at->isFuture())) {
+            $extraSinceResume = (int) $this->extra_time_minutes - (int) $this->resume_base_extra_minutes;
+            $deadline = $this->resume_deadline_at->copy()->addMinutes($extraSinceResume);
+
+            if ($this->exam?->end_date && $deadline->greaterThan($this->exam->end_date)) {
+                return $this->exam->end_date->copy();
+            }
+
+            return $deadline;
         }
 
         // Calculate the proper end time based on exam duration and extra time

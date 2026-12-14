@@ -536,56 +536,14 @@ class ExamExtraTime extends Component
         ]);
 
         try {
-            $now = Carbon::now();
-            $sessionId = $this->viewingSession->id;
+            app(\App\Services\Exams\DeferredExamSessionRestoration::class)
+                ->schedule((int) $this->viewingSession->id, (int) $this->restoreMinutes, $this->restoreReason);
 
-            // Ensure restore minutes is an integer
-            $restoreMinutes = (int) $this->restoreMinutes;
-
-            // Calculate new end time based on current time plus restore minutes
-            $newEndTime = $now->copy()->addMinutes($restoreMinutes);
-
-            // Update the session to allow student to continue
-            $updates = [
-                'completed_at' => $newEndTime, // Set to future time to make it active
-                'extra_time_minutes' => DB::raw('extra_time_minutes + '.$restoreMinutes),
-                'extra_time_added_by' => Auth::id(),
-                'extra_time_added_at' => $now,
-                'auto_submitted' => false, // Reset auto-submission flag
-            ];
-
-            $updated = ExamSession::where('id', $sessionId)->update($updates);
-
-            if ($updated) {
-                // Log the restoration event with reason
-                Log::info('Exam session restored', [
-                    'user_id' => Auth::id(),
-                    'session_id' => $sessionId,
-                    'minutes_given' => $restoreMinutes,
-                    'student_id' => $this->viewingSession->student_id ?? null,
-                    'exam_id' => $this->viewingSession->exam_id ?? null,
-                    'reason' => $this->restoreReason,
-                    'new_end_time' => $newEndTime->toDateTimeString(),
-                ]);
-
-                // Refresh the session data
-                $this->viewingSession = ExamSession::with([
-                    'student',
-                    'exam.course',
-                    'extraTimeAddedBy',
-                    'responses.question.options',
-                ])->find($sessionId);
-
-                $this->successMessage = 'Session successfully restored. The student can now log in and continue the exam for the next '.
-                    $restoreMinutes.' minutes.';
-
-                // Reset form fields
-                $this->restoreMinutes = 30;
-                $this->restoreReason = '';
-                $this->restoreSession = false;
-            } else {
-                $this->errorMessage = 'Failed to restore exam session.';
-            }
+            $this->successMessage = 'Restoration approved. The timer starts when the student opens the paper, not while waiting for a computer. The examination closing time still applies.';
+            $this->viewingSession = $this->viewingSession->fresh();
+            $this->restoreMinutes = 30;
+            $this->restoreReason = '';
+            $this->restoreSession = false;
         } catch (\Exception $e) {
             $this->errorMessage = 'An error occurred: '.$e->getMessage();
             Log::error('Error restoring exam session', [
@@ -737,10 +695,8 @@ class ExamExtraTime extends Component
             $isBeingIncreased = $timeDiff > 0;
 
             if ($isExpired && $isBeingIncreased) {
-                // Calculate new end time based on current time plus the new extra time
-                $newEndTime = $now->copy()->addMinutes($this->newExtraTimeValue);
-                $updates['completed_at'] = $newEndTime;
-                $updates['auto_submitted'] = false; // Reset auto-submission flag
+                $this->errorMessage = 'Use Resume Session and provide a reason. Expired examination time must start on student entry, not when extra time is edited.';
+                return;
             }
 
             // Update the session with the new extra time
@@ -751,10 +707,6 @@ class ExamExtraTime extends Component
                 $action = $timeDiff > 0 ? 'increased by '.$timeDiff : 'reduced by '.abs($timeDiff);
 
                 $this->successMessage = "Extra time successfully {$action} minutes.";
-
-                if ($isExpired && $isBeingIncreased) {
-                    $this->successMessage .= ' The session has been reactivated for the student to continue.';
-                }
 
                 // Log the action
                 Log::info('Extra time modified', [
@@ -918,90 +870,12 @@ class ExamExtraTime extends Component
         ]);
         
         try {
-            $session = ExamSession::find($this->resumingSessionId);
-            
-            if (!$session) {
-                $this->errorMessage = 'Session not found.';
-                return;
-            }
-            
-            $status = $this->getSessionStatus($session);
-            if ($status === 'active') {
-                $this->errorMessage = 'Session is already active and does not need to be restored.';
-                return;
-            }
-            
-            $now = now();
-            
-            // Calculate how much extra time is needed to make the session active
-            // adjustedCompletionTime = started_at + exam_duration + extra_time_minutes
-            $currentAdjustedEndTime = $session->adjustedCompletionTime;
-            
-            // Calculate minutes needed to bring the session to current time + desired additional minutes
-            $minutesNeeded = 0;
-            if ($currentAdjustedEndTime && $currentAdjustedEndTime->lt($now)) {
-                // Session is in the past, calculate how many minutes to bring it to now
-                $minutesNeeded = (int) abs($currentAdjustedEndTime->diffInMinutes($now));
-            }
-            
-            // Total extra time = minutes needed to reach now + additional minutes requested
-            $totalExtraMinutes = (int) ($minutesNeeded + $this->individualResumeMinutes);
-            
-            // Calculate what the new end time will be
-            $newEndTime = $now->copy()->addMinutes((int) $this->individualResumeMinutes);
-            
-            // Critical: For a session to be resumable, we need to:
-            // 1. Set completed_at to null (session is now active, not completed)
-            // 2. Reset auto_submitted flag 
-            // 3. Reset score to null to allow resubmission
-            // 4. Add the proper extra time to make adjustedCompletionTime in the future
-            
-            $updates = [
-                'completed_at' => null, // Critical: Set to null to make session "active"
-                'extra_time_minutes' => $session->extra_time_minutes + $totalExtraMinutes,
-                'extra_time_added_by' => Auth::id(),
-                'extra_time_added_at' => $now,
-                'auto_submitted' => false, // Critical: Reset auto-submission flag
-                'score' => null, // Critical: Reset score to allow re-submission
-                'is_restored' => true, // Mark as restored session
-                'restored_at' => $now, // Track when it was restored
-            ];
-            
-            // If the session was completed (has score), we need to "uncomplete" it
-            if ($session->score !== null) {
-                // For completed sessions, we're essentially reverting the completion
-                $updates['score'] = null;
-            }
-            
-            $session->update($updates);
-            
-            // Refresh the session to get updated values
-            $session = $session->fresh();
-            
-            // Log the resumption with detailed info
-            Log::info('Exam session resumed via modal', [
-                'session_id' => $this->resumingSessionId,
-                'student_id' => $session->student_id,
-                'requested_additional_minutes' => $this->individualResumeMinutes,
-                'minutes_needed_to_reach_now' => $minutesNeeded,
-                'total_extra_minutes_added' => $totalExtraMinutes,
-                'reason' => $this->individualResumeReason,
-                'resumed_by' => Auth::id(),
-                'new_end_time' => $newEndTime->toDateTimeString(),
-                'previous_status' => $status,
-                'updated_completed_at' => $session->completed_at,
-                'updated_score' => $session->score,
-                'updated_auto_submitted' => $session->auto_submitted,
-                'updated_extra_time_minutes' => $session->extra_time_minutes,
-                'adjusted_completion_time' => $session->adjustedCompletionTime ? $session->adjustedCompletionTime->toDateTimeString() : null,
-            ]);
-            
-            $actualExtraMessage = $totalExtraMinutes > $this->individualResumeMinutes ? " (including {$minutesNeeded} minutes to bring session to current time)" : "";
-            $endTimeFormatted = $session->adjustedCompletionTime ? $session->adjustedCompletionTime->format('M d, Y g:i A') : 'Not available';
-            $this->successMessage = "Session resumed successfully! Student {$session->student->name} can continue for {$this->individualResumeMinutes} minutes{$actualExtraMessage}. New end time: {$endTimeFormatted}. The student should refresh their exam page if they are currently logged in.";
+            app(\App\Services\Exams\DeferredExamSessionRestoration::class)
+                ->schedule((int) $this->resumingSessionId, (int) $this->individualResumeMinutes, $this->individualResumeReason);
+
+            $this->successMessage = 'Restoration queued. The student receives the approved time when they open their examination paper. The examination closing time remains in force.';
             $this->showIndividualResumeModal = false;
             $this->resumingSessionId = null;
-            
         } catch (\Exception $e) {
             $this->errorMessage = 'An error occurred while resuming the session: ' . $e->getMessage();
             Log::error('Error resuming individual session', [
@@ -1054,82 +928,32 @@ class ExamExtraTime extends Component
         }
         
         try {
-            $resumedCount = 0;
-            $skippedCount = 0;
-            $errorCount = 0;
-            
-            foreach ($this->selectedSessions as $sessionId) {
-                $session = ExamSession::find($sessionId);
-                
-                if (!$session) {
-                    $errorCount++;
-                    continue;
+            $queued = 0;
+            $skipped = 0;
+            $failed = 0;
+            foreach (array_unique($this->selectedSessions) as $sessionId) {
+                try {
+                    app(\App\Services\Exams\DeferredExamSessionRestoration::class)
+                        ->schedule((int) $sessionId, (int) $this->bulkResumeMinutes, $this->bulkResumeReason);
+                    $queued++;
+                } catch (\DomainException|\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
+                    $skipped++;
+                    Log::warning('Exam restoration request skipped', [
+                        'session_id' => $sessionId,
+                        'reason' => $e->getMessage(),
+                        'requested_by' => Auth::id(),
+                    ]);
+                } catch (\Throwable $e) {
+                    $failed++;
+                    Log::error('Unable to queue exam restoration', [
+                        'session_id' => $sessionId,
+                        'error' => $e->getMessage(),
+                    ]);
                 }
-                
-                $status = $this->getSessionStatus($session);
-                if ($status === 'active') {
-                    $skippedCount++;
-                    continue;
-                }
-                
-                $now = now();
-                
-                // Calculate how much extra time is needed to make the session active
-                $currentAdjustedEndTime = $session->adjustedCompletionTime;
-                $minutesNeeded = 0;
-                if ($currentAdjustedEndTime && $currentAdjustedEndTime->lt($now)) {
-                    $minutesNeeded = (int) abs($currentAdjustedEndTime->diffInMinutes($now));
-                }
-                
-                $totalExtraMinutes = (int) ($minutesNeeded + $this->bulkResumeMinutes);
-                
-                // Critical: For a session to be resumable, we need to:
-                // 1. Set completed_at to null (session is now active, not completed)
-                // 2. Reset auto_submitted flag 
-                // 3. Reset score to null to allow resubmission
-                // 4. Add the proper extra time to make adjustedCompletionTime in the future
-                
-                // Same logic as individual resume - properly reactivate session
-                $updates = [
-                    'completed_at' => null, // Critical: Set to null to make session "active"
-                    'extra_time_minutes' => $session->extra_time_minutes + $totalExtraMinutes,
-                    'extra_time_added_by' => Auth::id(),
-                    'extra_time_added_at' => $now,
-                    'auto_submitted' => false, // Critical: Reset auto-submission flag
-                    'score' => null, // Critical: Reset score to allow re-submission
-                    'is_restored' => true, // Mark as restored session
-                    'restored_at' => $now, // Track when it was restored
-                ];
-                
-                $session->update($updates);
-                
-                $resumedCount++;
-                
-                // Log each resumption
-                Log::info('Bulk exam session resumed', [
-                    'session_id' => $sessionId,
-                    'student_id' => $session->student_id,
-                    'additional_minutes' => $this->bulkResumeMinutes,
-                    'reason' => $this->bulkResumeReason,
-                    'resumed_by' => Auth::id(),
-                    'new_end_time' => $newEndTime,
-                    'previous_status' => $status,
-                ]);
             }
-            
-            // Prepare success message
-            $message = "Bulk resume completed: {$resumedCount} session(s) resumed";
-            if ($skippedCount > 0) {
-                $message .= ", {$skippedCount} already active session(s) skipped";
-            }
-            if ($errorCount > 0) {
-                $message .= ", {$errorCount} session(s) had errors";
-            }
-            
-            $this->successMessage = $message;
+            $this->successMessage = "Restoration queued for {$queued} student(s); {$skipped} skipped; {$failed} failed. Timers begin on student entry, subject to exam closing time.";
             $this->selectedSessions = [];
             $this->showBulkResumeModal = false;
-            
         } catch (\Exception $e) {
             $this->errorMessage = 'An error occurred during bulk resume: ' . $e->getMessage();
             Log::error('Error in bulk resume', [
@@ -1166,7 +990,13 @@ class ExamExtraTime extends Component
             ->orderBy('created_at', 'desc')
             ->get();
 
+        $pendingRestoration = $this->viewingSession
+            ? DB::table('exam_session_resume_requests')->where('exam_session_id', $this->viewingSession->id)
+                ->whereNull('activated_at')->first()
+            : null;
+
         return view('livewire.admin.exam-extra-time', [
+            'pendingRestoration' => $pendingRestoration,
             'exams' => $exams,
             'examSessions' => $this->examSessions,
             'foundStudentsCount' => count($this->foundStudents),
