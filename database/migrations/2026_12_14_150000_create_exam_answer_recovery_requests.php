@@ -9,7 +9,8 @@ return new class extends Migration {
     {
         Schema::create('exam_answer_recovery_requests', function (Blueprint $table) {
             $table->id();
-            $table->foreignId('exam_session_id')->constrained()->restrictOnDelete();
+            $table->unsignedInteger('exam_session_id');
+            $table->foreign('exam_session_id')->references('id')->on('exam_sessions')->restrictOnDelete();
             $table->unsignedBigInteger('student_id');
             $table->string('fingerprint', 64);
             $table->json('answers');
