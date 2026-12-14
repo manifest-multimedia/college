@@ -12,6 +12,14 @@ class ExamDetail extends Component
 {
     public $exam;
 
+    public $showIntegrity = false;
+
+    public function toggleIntegrity()
+    {
+        abort_unless($this->canManageExam(), 403);
+        $this->showIntegrity = !$this->showIntegrity;
+    }
+
     public $editing = false;
 
     public $confirmingDelete = false;
@@ -310,6 +318,7 @@ class ExamDetail extends Component
         return view('livewire.exam-detail', [
             'questions' => $this->showQuestions ? $this->questions : collect([]),
             'statusOptions' => $this->statusOptions,
+            'integrity' => $this->showIntegrity && $this->canManageExam() ? (new \App\Services\Exams\ExamIntegrityReport)->inspect($this->exam) : null,
             'readiness' => $this->exam->questionReadiness(),
             'totalQuestions' => $totalQuestions,
         ])->layout('components.dashboard.default', [

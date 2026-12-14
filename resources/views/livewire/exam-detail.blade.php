@@ -17,6 +17,35 @@
 
     <x-exams.question-readiness :report="$readiness" />
 
+    <div class="card mb-5">
+        <div class="card-body">
+            <div class="d-flex justify-content-between align-items-center">
+                <h4 class="mb-0">Session integrity monitoring</h4>
+                <button class="btn btn-sm btn-light-primary" wire:click="toggleIntegrity" wire:loading.attr="disabled">{{ $showIntegrity ? 'Hide report' : 'Scan sessions' }}</button>
+            </div>
+            @if($integrity !== null)
+                <p class="text-muted mt-3">Read-only scan against the current configured paper size and question text. Historical configuration changes may affect results.</p>
+                <div class="row g-3 mb-3">
+                    @foreach(['sessions'=>'Scanned sessions','affected'=>'Affected sessions','incomplete'=>'Incomplete papers','duplicates'=>'Duplicate papers','completed_affected'=>'Completed affected'] as $key=>$label)
+                        <div class="col"><div class="border rounded p-3"><small>{{ $label }}</small><div class="fs-3 fw-bold">{{ $integrity[$key] }}</div></div></div>
+                    @endforeach
+                </div>
+                <div class="table-responsive">
+                    <table class="table align-middle">
+                        <thead><tr><th>Session</th><th>User ID</th><th>Assigned</th><th>Deficit</th><th>Excess</th><th>Duplicates</th><th>Missing records</th><th>Order</th><th>Status</th></tr></thead>
+                        <tbody>
+                            @forelse($integrity['issues'] as $issue)
+                                <tr><td>{{ $issue['session_id'] }}</td><td>{{ $issue['user_id'] }}</td><td>{{ $issue['assigned'] }}</td><td>{{ $issue['deficit'] }}</td><td>{{ $issue['excess'] }}</td><td>{{ $issue['duplicates'] }}</td><td>{{ $issue['missing'] }}</td><td>{{ $issue['bad_order'] ? 'Invalid' : 'OK' }}</td><td>{{ $issue['completed'] ? 'Completed — review' : 'Open — review' }}</td></tr>
+                            @empty
+                                <tr><td colspan="9">No assignment issues detected.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            @endif
+        </div>
+    </div>
+
     <!-- Exam Header -->
     <div class="card mb-5 mb-xl-10">
         <div class="card-header border-0 d-flex justify-content-between align-items-center">

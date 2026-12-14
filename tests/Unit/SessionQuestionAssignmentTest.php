@@ -159,4 +159,16 @@ class SessionQuestionAssignmentTest extends TestCase
         $this->assertSame([1,161], $report['duplicates']->first()->pluck('id')->all());
         $this->assertTrue($report['ready']);
     }
+
+    public function test_integrity_report_flags_incomplete_duplicate_completed_paper_without_writes(): void
+    {
+        DB::table('exam_sessions')->update(['completed_at'=>'2020-01-01 10:00:00']);
+        foreach ([1,161] as $i=>$id) DB::table('exam_session_questions')->insert(['exam_session_id'=>1,'question_id'=>$id,'display_order'=>$i+1]);
+        $report = (new \App\Services\Exams\ExamIntegrityReport)->inspect(Exam::findOrFail(1));
+        $this->assertSame(1,$report['affected']);
+        $this->assertSame(1,$report['completed_affected']);
+        $this->assertSame(158,$report['issues'][0]['deficit']);
+        $this->assertSame(1,$report['issues'][0]['duplicates']);
+        $this->assertSame(2,ExamSessionQuestion::count());
+    }
 }
