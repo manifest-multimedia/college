@@ -104,16 +104,20 @@ class OnlineExaminationV2 extends Component
         $this->platform = $deviceDetector->platform();
         $this->isRobot = $deviceDetector->isBot();
 
-        // Get or create exam session
-        $this->examSession = ExamSession::where('exam_id', $this->exam->id)
-            ->where('student_id', $this->user->id)
-            ->first();
+        // Serialize initialization for this student, including the first session creation.
+        DB::transaction(function () {
+            User::query()->whereKey($this->user->id)->lockForUpdate()->firstOrFail();
+            $this->examSession = ExamSession::where('exam_id', $this->exam->id)
+                ->where('student_id', $this->user->id)->first();
 
-        if (! $this->examSession) {
-            $this->createExamSession();
-        } else {
-            $this->validateDeviceAndSession();
-        }
+            if (! $this->examSession) {
+                $this->createExamSession();
+                app(\App\Services\Exams\SessionQuestionAssignment::class)->ensure($this->examSession);
+                $this->examSession->update(['started_at' => now()]);
+            } else {
+                $this->validateDeviceAndSession();
+            }
+        }, 3);
 
         $this->loadQuestions();
         $this->isLoading = false;
@@ -191,38 +195,12 @@ class OnlineExaminationV2 extends Component
 
     protected function loadQuestions()
     {
-        // Check if this session already has defined questions from question sets
-        $existingSessionQuestions = \App\Models\ExamSessionQuestion::where('exam_session_id', $this->examSession->id)
-            ->orderBy('display_order')
-            ->with(['question.options', 'question.attachments'])
-            ->get();
-
-        if ($existingSessionQuestions->isNotEmpty()) {
-            $examQuestions = $existingSessionQuestions->pluck('question');
-
-            Log::info('V2: Loading existing session questions', [
-                'session_id' => $this->examSession->id,
-                'question_count' => $examQuestions->count(),
-            ]);
-        } else {
-            // Generate new session questions using the exam model's method
-            $examQuestions = $this->exam->generateSessionQuestions(true);
-
-            // Store these questions in exam_session_questions for consistency across page loads
-            $displayOrder = 1;
-            foreach ($examQuestions as $question) {
-                \App\Models\ExamSessionQuestion::create([
-                    'exam_session_id' => $this->examSession->id,
-                    'question_id' => $question->id,
-                    'display_order' => $displayOrder++,
-                ]);
-            }
-
-            Log::info('V2: Generated and stored new session questions', [
-                'session_id' => $this->examSession->id,
-                'question_count' => $examQuestions->count(),
-            ]);
+        if (! $this->readOnlyMode) {
+            app(\App\Services\Exams\SessionQuestionAssignment::class)->ensure($this->examSession);
         }
+        $examQuestions = $this->examSession->sessionQuestions()
+            ->orderBy('display_order')->with(['question.options', 'question.attachments'])
+            ->get()->pluck('question');
 
         // Load flagged questions for this session - CRITICAL: Always fresh from DB
         $this->flaggedQuestions = \App\Models\ExamSessionFlag::where('exam_session_id', $this->examSession->id)
@@ -237,12 +215,11 @@ class OnlineExaminationV2 extends Component
 
         $examQuestions = \Illuminate\Database\Eloquent\Collection::make($examQuestions->all())->loadMissing('attachments');
 
-        // Build questions array with responses
+        $responses = Response::where('exam_session_id', $this->examSession->id)
+            ->where('student_id', $this->user->id)->orderBy('id')->get()->keyBy('question_id');
+        $this->questions = [];
         foreach ($examQuestions as $question) {
-            $response = Response::where('exam_session_id', $this->examSession->id)
-                ->where('question_id', $question->id)
-                ->where('student_id', $this->user->id)
-                ->first();
+            $response = $responses->get($question->id);
 
             $selectedAnswer = $response ? (int) $response->selected_option : null;
             $isFlagged = in_array($question->id, $this->flaggedQuestions);

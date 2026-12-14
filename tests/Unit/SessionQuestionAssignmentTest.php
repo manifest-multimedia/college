@@ -1,0 +1,99 @@
+<?php
+
+namespace Tests\Unit;
+
+use App\Models\Exam;
+use App\Models\ExamSession;
+use App\Models\ExamSessionQuestion;
+use App\Services\Exams\SessionQuestionAssignment;
+use Illuminate\Database\Capsule\Manager;
+use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Database\Schema\Blueprint;
+use PHPUnit\Framework\TestCase;
+
+class SessionQuestionAssignmentTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $capsule = new Manager;
+        $capsule->addConnection(['driver'=>'sqlite','database'=>':memory:']);
+        $capsule->bootEloquent();
+        $capsule->setAsGlobal();
+        $container = $capsule->getContainer();
+        $container->instance('db', $capsule->getDatabaseManager());
+        $container->instance('log', new \Psr\Log\NullLogger);
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($container);
+        $schema = $capsule->schema();
+        $schema->create('exams', function(Blueprint $t){$t->increments('id');$t->integer('questions_per_session');});
+        $schema->create('exam_sessions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id');$t->timestamp('completed_at')->nullable();});
+        $schema->create('questions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id')->nullable();$t->integer('question_set_id')->nullable();$t->text('question_text');});
+        $schema->create('options', function(Blueprint $t){$t->increments('id');$t->integer('question_id');});
+        $schema->create('question_sets', function(Blueprint $t){$t->increments('id');$t->softDeletes();});
+        $schema->create('exam_question_set', function(Blueprint $t){$t->integer('exam_id');$t->integer('question_set_id');$t->integer('questions_to_pick')->nullable();$t->boolean('shuffle_questions')->default(false);$t->timestamps();});
+        $schema->create('exam_session_questions', function(Blueprint $t){$t->increments('id');$t->integer('exam_session_id');$t->integer('question_id');$t->integer('display_order');$t->timestamps();$t->unique(['exam_session_id','question_id']);});
+        $schema->create('responses', function(Blueprint $t){$t->increments('id');$t->integer('exam_session_id');$t->integer('question_id');$t->integer('option_id');});
+        DB::table('exams')->insert(['id'=>1,'questions_per_session'=>160]);
+        DB::table('exam_sessions')->insert(['id'=>1,'exam_id'=>1]);
+        foreach(range(1,160) as $i) DB::table('questions')->insert(['id'=>$i,'exam_id'=>1,'question_text'=>"Question $i"]);
+        DB::table('questions')->insert(['id'=>161,'exam_id'=>1,'question_text'=>'<p> QUESTION 1 </p>']);
+    }
+
+    public function test_full_assignment_and_idempotent_refresh(): void
+    {
+        $service = new SessionQuestionAssignment;
+        $session = ExamSession::findOrFail(1);
+        $service->ensure($session);
+        $service->ensure($session);
+        $this->assertSame(160, ExamSessionQuestion::count());
+        $this->assertFalse(ExamSessionQuestion::where('question_id',161)->exists());
+    }
+
+    public function test_partial_assignment_preserves_existing_rows(): void
+    {
+        foreach(range(1,84) as $i) DB::table('exam_session_questions')->insert(['id'=>$i,'exam_session_id'=>1,'question_id'=>$i,'display_order'=>$i]);
+        DB::table('responses')->insert(['exam_session_id'=>1,'question_id'=>1,'option_id'=>42]);
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        $this->assertSame(42, DB::table('responses')->value('option_id'));
+        $this->assertSame(160, ExamSessionQuestion::count());
+        $this->assertSame(range(1,84), ExamSessionQuestion::where('id','<=',84)->orderBy('id')->pluck('question_id')->all());
+    }
+
+    public function test_insufficient_unique_questions_leaves_assignment_unchanged(): void
+    {
+        DB::table('questions')->where('id',160)->delete();
+        DB::table('exam_session_questions')->insert(['exam_session_id'=>1,'question_id'=>1,'display_order'=>1]);
+        try {
+            (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+            $this->fail('Expected assignment rejection');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(409, $e->getStatusCode());
+        }
+        $this->assertSame(1, ExamSessionQuestion::count());
+    }
+
+    public function test_completed_session_is_not_modified(): void
+    {
+        DB::table('exam_sessions')->update(['completed_at'=>'2026-12-14 10:00:00']);
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        $this->assertSame(0, ExamSessionQuestion::count());
+    }
+
+    public function test_duplicate_content_across_sets_is_excluded_before_sampling(): void
+    {
+        DB::table('questions')->delete();
+        DB::table('exams')->update(['questions_per_session'=>4]);
+        foreach ([1,2] as $id) {
+            DB::table('question_sets')->insert(['id'=>$id]);
+            DB::table('exam_question_set')->insert(['exam_id'=>1,'question_set_id'=>$id,'questions_to_pick'=>2]);
+        }
+        foreach ([[1,1,'A'],[2,1,'B'],[3,2,'a'],[4,2,'C'],[5,2,'D']] as [$id,$set,$text]) {
+            DB::table('questions')->insert(['id'=>$id,'question_set_id'=>$set,'question_text'=>$text]);
+        }
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        $this->assertSame([1,2,4,5], ExamSessionQuestion::orderBy('question_id')->pluck('question_id')->all());
+    }
+}

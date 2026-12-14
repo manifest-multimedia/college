@@ -147,6 +147,12 @@ class Exam extends Model
         // Add questions from question sets
         foreach ($this->questionSets as $questionSet) {
             $questionsToPick = $questionSet->pivot->questions_to_pick;
+            if ($questionsToPick) {
+                $questionsToPick = max(0, $questionsToPick - $existingInSet);
+                if ($questionsToPick === 0) {
+                    continue;
+                }
+            }
 
             if ($questionsToPick && $questionsToPick > 0) {
                 // Use the configured number of questions to pick
@@ -171,12 +177,24 @@ class Exam extends Model
     /**
      * Get dynamic questions for an exam session based on question set configuration.
      */
-    public function generateSessionQuestions($shuffle = true)
+    public function generateSessionQuestions($shuffle = true, array $excludedIdentities = [], array $existingIds = [])
     {
         $sessionQuestions = collect();
+        $seen = array_fill_keys($excludedIdentities, true);
+        $identity = fn ($question) => \App\Services\Exams\QuestionIdentity::fromText((string) $question->question_text);
+        $unique = function ($questions) use (&$seen, $identity) {
+            return $questions->reject(fn ($question) => isset($seen[$identity($question)]))
+                ->unique($identity)->values();
+        };
+        $remember = function ($questions) use (&$seen, $identity) {
+            foreach ($questions as $question) {
+                $seen[$identity($question)] = true;
+            }
+        };
 
         // First, get questions directly assigned to the exam (backward compatibility)
-        $directQuestions = $this->questions()->with('options')->get();
+        $directQuestions = $unique($this->questions()->with('options')->get());
+        $remember($directQuestions);
         if ($directQuestions->isNotEmpty()) {
             $sessionQuestions = $sessionQuestions->merge($directQuestions);
         }
@@ -184,6 +202,8 @@ class Exam extends Model
         // Then, get questions from question sets
         foreach ($this->questionSets as $questionSet) {
             $setQuestions = $questionSet->questions()->with('options')->get();
+            $existingInSet = $setQuestions->whereIn('id', $existingIds)->count();
+            $setQuestions = $unique($setQuestions);
 
             // Check if we need to pick a specific number of questions
             $questionsToPick = $questionSet->pivot->questions_to_pick;
@@ -203,6 +223,7 @@ class Exam extends Model
                 $setQuestions = $setQuestions->shuffle();
             }
 
+            $remember($setQuestions);
             $sessionQuestions = $sessionQuestions->merge($setQuestions);
         }
 
