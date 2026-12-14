@@ -525,57 +525,14 @@ class OnlineExamination extends Component
                 return;
             }
 
-            // TEMPORARY CHANGE (May 12, 2025): Removed time expiration restrictions to allow students
-            // to save their answers at all times during ongoing exams. This bypasses the normal checks
-            // for exam expiration to ensure students can submit even after the timer ends.
-            // TODO: Restore proper time restrictions after current exam period.
-
-            /* Original code commented out:
-            // Check if the exam is expired but has extra time
-            $hasExtraTime = $this->examSession && $this->examSession->extra_time_minutes > 0;
-            $isExpired = $this->isExamExpired();
-
-            // Don't process responses if exam is expired and has no extra time
-            if ($isExpired && !$hasExtraTime) {
-                Log::info('Response not saved - exam is expired without extra time', [
-                    'session_id' => $this->examSession->id,
-                    'question_id' => $questionId,
-                    'student_id' => $this->user->id
-                ]);
-                return;
-            }
-            */
-
-            // Enhanced logging to track response pattern for debugging auto-submission issue
-            $currentAnsweredCount = count(array_filter($this->responses));
-            Log::info('Saving exam response', [
-                'session_id' => $this->examSession->id,
-                'question_id' => $questionId,
-                'answer' => $answer,
-                'student_id' => $this->user->id,
-                'current_answered_count' => $currentAnsweredCount + 1, // +1 for the one being saved
-                'total_questions' => count($this->questions),
-                'exam_expired' => $this->isExamExpired(),
-                'has_extra_time' => $this->examSession && $this->examSession->extra_time_minutes > 0,
-                'timestamp' => now()->toDateTimeString(),
-            ]);
-
-            // Get the option details to store the text for data integrity
-            $option = \App\Models\Option::find($answer);
-            $optionText = $option ? $option->option_text : null;
-
-            // Create or update the response in the database
-            $response = Response::updateOrCreate(
-                [
-                    'exam_session_id' => $this->examSession->id,
-                    'question_id' => $questionId,
-                    'student_id' => $this->user->id,
-                ],
-                [
-                    'selected_option' => $answer,
-                    'option_id' => $answer, // Store as integer for relationship
-                    'selected_option_text' => $optionText, // Store text for historical integrity
-                ]
+            // The V1 and V2 routes must share the exact same server-enforced
+            // deadline, ownership, question and option validation. In particular,
+            // an expired or completed paper cannot accept delayed Livewire writes.
+            app(\App\Services\Exams\SessionAnswerPersistence::class)->save(
+                (int) $this->examSession->id,
+                (int) $this->user->id,
+                [(int) $questionId => $answer],
+                includeLegacyMetadata: true,
             );
 
             // Update the responses array in memory
@@ -671,20 +628,20 @@ class OnlineExamination extends Component
                 return ['success' => false, 'message' => 'Exam is in read-only mode'];
             }
 
-            // Validate question belongs to this exam session
-            $validQuestionIds = \App\Models\ExamSessionQuestion::where('exam_session_id', $this->examSession->id)
-                ->pluck('question_id')
-                ->toArray();
+            $this->ensureRegisteredDeviceAccess();
+            $deleted = \Illuminate\Support\Facades\DB::transaction(function () use ($questionId) {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                app(\App\Services\Exams\SessionAnswerPersistence::class)
+                    ->assertWritable($locked, (int) $this->user->id);
+                if (! $locked->sessionQuestions()->where('question_id', $questionId)->exists()) {
+                    throw new \DomainException('Invalid question.');
+                }
 
-            if (! in_array($questionId, $validQuestionIds)) {
-                return ['success' => false, 'message' => 'Invalid question'];
-            }
-
-            // Delete the response
-            $deleted = Response::where('exam_session_id', $this->examSession->id)
-                ->where('question_id', $questionId)
-                ->where('student_id', $this->user->id)
-                ->delete();
+                return Response::where('exam_session_id', $locked->id)
+                    ->where('question_id', $questionId)
+                    ->where('student_id', $locked->student_id)
+                    ->delete();
+            }, 3);
 
             if ($deleted) {
                 // Update local responses array

@@ -223,6 +223,33 @@ class SessionQuestionAssignmentTest extends TestCase
         $this->expectException(\DomainException::class);
         (new \App\Services\Exams\SessionAnswerPersistence)->save(1, 1, [1=>1]);
     }
+
+    public function test_legacy_answer_metadata_is_saved_and_completed_session_rejects_new_writes(): void
+    {
+        DB::connection()->getSchemaBuilder()->table('options', function (Blueprint $table) {
+            $table->string('option_text')->nullable();
+        });
+        DB::connection()->getSchemaBuilder()->table('responses', function (Blueprint $table) {
+            $table->string('selected_option_text')->nullable();
+        });
+        DB::table('exam_sessions')->update(['started_at' => now()]);
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        DB::table('options')->insert(['id' => 11, 'question_id' => 1, 'option_text' => 'Synthetic correct answer']);
+        $service = new \App\Services\Exams\SessionAnswerPersistence;
+        $this->assertSame(1, $service->save(1, 1, [1 => 11], true));
+        $this->assertSame(11, DB::table('responses')->value('option_id'));
+        $this->assertSame('Synthetic correct answer', DB::table('responses')->value('selected_option_text'));
+        DB::table('exam_sessions')->update(['completed_at' => now(), 'score' => 1]);
+        DB::table('options')->insert(['id' => 12, 'question_id' => 2, 'option_text' => 'Late answer']);
+        try {
+            $service->save(1, 1, [2 => 12], true);
+            $this->fail('Late answer unexpectedly saved');
+        } catch (\DomainException $e) {
+            $this->assertSame(1, DB::table('responses')->count());
+            $this->assertSame(11, DB::table('responses')->value('option_id'));
+        }
+    }
+
     public function test_recovery_evidence_is_idempotent_and_does_not_change_responses(): void
     {
         DB::connection()->getSchemaBuilder()->create('exam_answer_recovery_requests', function (Blueprint $t) {
