@@ -141,4 +141,12 @@ class SessionQuestionAssignmentTest extends TestCase
             $this->assertSame(0, ExamSessionQuestion::count());
         }
     }
+
+    public function test_publishing_readiness_counts_unique_questions_not_records(): void
+    {
+        $exam = Exam::findOrFail(1);
+        $this->assertTrue($exam->hasSufficientUniqueQuestions());
+        DB::table('questions')->where('id',160)->delete();
+        $this->assertFalse($exam->hasSufficientUniqueQuestions());
+    }
 }

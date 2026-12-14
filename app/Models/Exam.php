@@ -278,6 +278,14 @@ class Exam extends Model
         return 'slug';
     }
 
+    public function hasSufficientUniqueQuestions(): bool
+    {
+        $target = (int) $this->questions_per_session;
+        $available = $this->generateSessionQuestions(false)->count();
+
+        return $available > 0 && ($target <= 0 || $available >= $target);
+    }
+
     /**
      * Dynamically evaluate and update the exam status based on current time and start/end dates.
      * Returns the current (and potentially updated) status.
@@ -297,7 +305,7 @@ class Exam extends Model
         }
         // If start_date has reached/passed and end_date has not passed
         elseif ($this->start_date && $now->greaterThanOrEqualTo($this->start_date)) {
-            if ($this->status === 'upcoming') {
+            if ($this->status === 'upcoming' && $this->hasSufficientUniqueQuestions()) {
                 $newStatus = 'active';
             }
         }
@@ -317,6 +325,15 @@ class Exam extends Model
      */
     protected static function booted(): void
     {
+        static::saving(function (Exam $exam) {
+            if ($exam->status === 'active' && ($exam->isDirty('status') || $exam->isDirty('questions_per_session'))
+                && ! $exam->hasSufficientUniqueQuestions()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'questions_per_session' => 'Insufficient unique questions for the configured examination paper.',
+                ]);
+            }
+        });
+
         static::retrieved(function (Exam $exam) {
             if ($exam->start_date || $exam->end_date) {
                 $exam->syncScheduleStatus();

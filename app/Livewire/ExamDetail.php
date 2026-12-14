@@ -254,7 +254,7 @@ class ExamDetail extends Component
             return;
         }
 
-        if ($newStatus === 'active' && $this->exam->generateSessionQuestions(false)->count() < (int) $this->exam->questions_per_session) {
+        if ($newStatus === 'active' && ! $this->exam->hasSufficientUniqueQuestions()) {
             session()->flash('error', 'Cannot activate this examination: insufficient unique questions for the configured paper size.');
 
             return;

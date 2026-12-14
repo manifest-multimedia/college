@@ -89,7 +89,7 @@ class UpdateExamStatuses extends Command
                               (!$exam->end_date || $now->lessThan($exam->end_date));
 
         if ($isWithinTimeWindow) {
-            return 'active';
+            return $exam->status === 'active' || $exam->hasSufficientUniqueQuestions() ? 'active' : 'upcoming';
         }
 
         return 'upcoming';
