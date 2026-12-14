@@ -28,6 +28,8 @@
                     </div>
                 @endif
 
+    <x-exams.question-readiness :report="$readiness" />
+
                 <!-- Display Course Info (Non-editable) -->
                 <div class="mb-4">
                     <h4>{{ $course->name }}</h4>

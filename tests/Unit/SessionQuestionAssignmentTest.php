@@ -149,4 +149,14 @@ class SessionQuestionAssignmentTest extends TestCase
         DB::table('questions')->where('id',160)->delete();
         $this->assertFalse($exam->hasSufficientUniqueQuestions());
     }
+
+    public function test_readiness_report_identifies_duplicate_question_ids(): void
+    {
+        $report = Exam::findOrFail(1)->questionReadiness();
+        $this->assertSame(161, $report['records']);
+        $this->assertSame(160, $report['unique']);
+        $this->assertSame(160, $report['selectable']);
+        $this->assertSame([1,161], $report['duplicates']->first()->pluck('id')->all());
+        $this->assertTrue($report['ready']);
+    }
 }

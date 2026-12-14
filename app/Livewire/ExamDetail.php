@@ -310,6 +310,7 @@ class ExamDetail extends Component
         return view('livewire.exam-detail', [
             'questions' => $this->showQuestions ? $this->questions : collect([]),
             'statusOptions' => $this->statusOptions,
+            'readiness' => $this->exam->questionReadiness(),
             'totalQuestions' => $totalQuestions,
         ])->layout('components.dashboard.default', [
             'title' => $this->title,

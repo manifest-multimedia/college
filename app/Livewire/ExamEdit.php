@@ -137,6 +137,7 @@ class ExamEdit extends Component
     {
         return view('livewire.exam-edit', [
             'course' => $this->exam->course,
+            'readiness' => $this->exam->questionReadiness(),
             'totalQuestions' => $this->getTotalQuestionsProperty(),
         ])->layout('layouts.portal');
     }

@@ -278,6 +278,29 @@ class Exam extends Model
         return 'slug';
     }
 
+    public function questionReadiness(): array
+    {
+        $questions = $this->questions()->get();
+        foreach ($this->questionSets()->get() as $set) {
+            $questions = $questions->concat($set->questions()->get());
+        }
+        $questions = $questions->unique('id')->values();
+        $groups = $questions->groupBy(fn ($question) =>
+            \App\Services\Exams\QuestionIdentity::fromText((string) $question->question_text));
+        $target = (int) $this->questions_per_session;
+        $selectable = $this->generateSessionQuestions(false)->count();
+
+        return [
+            'records' => $questions->count(),
+            'unique' => $groups->count(),
+            'selectable' => $selectable,
+            'target' => $target,
+            'deficit' => max(0, $target - $selectable),
+            'ready' => $selectable > 0 && ($target <= 0 || $selectable >= $target),
+            'duplicates' => $groups->filter(fn ($group) => $group->count() > 1)->values(),
+        ];
+    }
+
     public function hasSufficientUniqueQuestions(): bool
     {
         $target = (int) $this->questions_per_session;

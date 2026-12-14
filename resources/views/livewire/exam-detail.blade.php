@@ -15,6 +15,8 @@
         </div>
     @endif
 
+    <x-exams.question-readiness :report="$readiness" />
+
     <!-- Exam Header -->
     <div class="card mb-5 mb-xl-10">
         <div class="card-header border-0 d-flex justify-content-between align-items-center">
