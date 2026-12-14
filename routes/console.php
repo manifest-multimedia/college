@@ -14,3 +14,6 @@ Schedule::command('exams:update-statuses')->everyMinute();
 Schedule::command('results-sms:purge-expired')->daily();
 
 Schedule::call(fn () => app(PortalQualificationImports::class)->purgeExpired())->daily()->name('canteen-purge-upload-previews');
+
+// Scan active examinations without competing with an unfinished scan.
+Schedule::command('exams:monitor-integrity')->everyFiveMinutes()->withoutOverlapping(15);
