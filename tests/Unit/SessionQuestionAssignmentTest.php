@@ -112,4 +112,33 @@ class SessionQuestionAssignmentTest extends TestCase
             $this->assertSame([2,3], Exam::findOrFail(1)->generateSessionQuestions(true)->pluck('id')->all());
         }
     }
+
+    public function test_offline_sync_is_idempotent_and_rejects_conflicting_paper(): void
+    {
+        $service = new \App\Services\Exams\OfflineQuestionAssignment;
+        $paper = array_map(fn ($id) => ['question_id'=>$id,'display_order'=>$id], range(1,160));
+        $this->assertSame('created', $service->sync(1,$paper)['action']);
+        $this->assertSame('unchanged', $service->sync(1,$paper)['action']);
+        $paper[0]['question_id'] = 161;
+        try {
+            $service->sync(1,$paper);
+            $this->fail('Expected conflict');
+        } catch (\DomainException $e) {
+            $this->assertSame(160, ExamSessionQuestion::count());
+            $this->assertSame(1, ExamSessionQuestion::where('display_order',1)->value('question_id'));
+        }
+    }
+
+    public function test_offline_duplicate_content_is_rejected_without_writes(): void
+    {
+        $paper = array_map(fn ($id) => ['question_id'=>$id,'display_order'=>$id], range(1,160));
+        $paper[159]['question_id'] = 161;
+        try {
+            (new \App\Services\Exams\OfflineQuestionAssignment)->sync(1,$paper);
+            $this->fail('Expected duplicate rejection');
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('Duplicate question content', $e->getMessage());
+            $this->assertSame(0, ExamSessionQuestion::count());
+        }
+    }
 }

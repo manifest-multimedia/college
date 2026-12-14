@@ -3,10 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\ExamSession;
-use App\Models\ExamSessionQuestion;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class SessionQuestionsSync extends Controller
@@ -29,60 +26,17 @@ class SessionQuestionsSync extends Controller
             $synced = [];
             $failed = [];
 
-            DB::transaction(function () use ($request, &$synced, &$failed) {
-                foreach ($request->session_questions as $sessionQuestionsData) {
-                    try {
-                        $cisSessionId = $sessionQuestionsData['cis_session_id'];
-                        $questionAssignments = $sessionQuestionsData['session_questions'];
-
-                        // Verify the exam session exists
-                        $examSession = ExamSession::find($cisSessionId);
-                        if (!$examSession) {
-                            $failed[] = [
-                                'cis_session_id' => $cisSessionId,
-                                'error' => 'Exam session not found',
-                            ];
-                            continue;
-                        }
-
-                        // Clear existing session questions to avoid duplicates
-                        ExamSessionQuestion::where('exam_session_id', $cisSessionId)->delete();
-
-                        // Create new session question assignments
-                        $createdCount = 0;
-                        foreach ($questionAssignments as $assignment) {
-                            ExamSessionQuestion::create([
-                                'exam_session_id' => $cisSessionId,
-                                'question_id' => $assignment['question_id'],
-                                'display_order' => $assignment['display_order'],
-                            ]);
-                            $createdCount++;
-                        }
-
-                        $synced[] = [
-                            'cis_session_id' => $cisSessionId,
-                            'questions_assigned' => $createdCount,
-                            'action' => 'created',
-                        ];
-
-                        Log::info('Session questions synced successfully', [
-                            'cis_session_id' => $cisSessionId,
-                            'questions_count' => $createdCount,
-                        ]);
-
-                    } catch (\Exception $e) {
-                        $failed[] = [
-                            'cis_session_id' => $sessionQuestionsData['cis_session_id'] ?? 'unknown',
-                            'error' => $e->getMessage(),
-                        ];
-
-                        Log::error('Failed to sync session questions', [
-                            'session_questions_data' => $sessionQuestionsData,
-                            'error' => $e->getMessage(),
-                        ]);
-                    }
+            foreach ($request->session_questions as $data) {
+                try {
+                    $result = app(\App\Services\Exams\OfflineQuestionAssignment::class)
+                        ->sync($data['cis_session_id'], $data['session_questions']);
+                    $synced[] = ['cis_session_id' => $data['cis_session_id']] + $result;
+                } catch (\Exception $e) {
+                    $failed[] = ['cis_session_id' => $data['cis_session_id'],
+                        'error' => $e instanceof \DomainException ? $e->getMessage() : 'Unable to sync examination paper.'];
+                    Log::error('Failed to sync session questions', ['session_id' => $data['cis_session_id'], 'error' => $e->getMessage()]);
                 }
-            });
+            }
 
             Log::info('Session questions sync completed', [
                 'synced_count' => count($synced),
@@ -90,7 +44,7 @@ class SessionQuestionsSync extends Controller
             ]);
 
             return response()->json([
-                'success' => true,
+                'success' => count($failed) === 0,
                 'synced' => $synced,
                 'failed' => $failed,
                 'summary' => [
