@@ -28,14 +28,14 @@ class SessionQuestionAssignmentTest extends TestCase
         Facade::clearResolvedInstances();
         Facade::setFacadeApplication($container);
         $schema = $capsule->schema();
-        $schema->create('exams', function(Blueprint $t){$t->increments('id');$t->integer('questions_per_session');$t->string('status')->default('upcoming');$t->timestamp('start_date')->nullable();$t->timestamp('end_date')->nullable();});
-        $schema->create('exam_sessions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id');$t->timestamp('completed_at')->nullable();$t->boolean('auto_submitted')->default(false);});
+        $schema->create('exams', function(Blueprint $t){$t->increments('id');$t->integer('questions_per_session');$t->integer('duration')->default(60);$t->string('status')->default('upcoming');$t->timestamp('start_date')->nullable();$t->timestamp('end_date')->nullable();});
+        $schema->create('exam_sessions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id');$t->integer('student_id')->default(1);$t->integer('extra_time_minutes')->default(0);$t->timestamp('started_at')->nullable();$t->timestamp('completed_at')->nullable();$t->boolean('auto_submitted')->default(false);$t->integer('score')->nullable();$t->timestamps();});
         $schema->create('questions', function(Blueprint $t){$t->increments('id');$t->integer('exam_id')->nullable();$t->integer('question_set_id')->nullable();$t->text('question_text');});
-        $schema->create('options', function(Blueprint $t){$t->increments('id');$t->integer('question_id');});
+        $schema->create('options', function(Blueprint $t){$t->increments('id');$t->integer('question_id');$t->boolean('is_correct')->default(false);});
         $schema->create('question_sets', function(Blueprint $t){$t->increments('id');$t->softDeletes();});
         $schema->create('exam_question_set', function(Blueprint $t){$t->integer('exam_id');$t->integer('question_set_id');$t->integer('questions_to_pick')->nullable();$t->boolean('shuffle_questions')->default(false);$t->timestamps();});
         $schema->create('exam_session_questions', function(Blueprint $t){$t->increments('id');$t->integer('exam_session_id');$t->integer('question_id');$t->integer('display_order');$t->timestamps();$t->unique(['exam_session_id','question_id']);});
-        $schema->create('responses', function(Blueprint $t){$t->increments('id');$t->integer('exam_session_id');$t->integer('question_id');$t->integer('option_id');});
+        $schema->create('responses', function(Blueprint $t){$t->increments('id');$t->integer('exam_session_id');$t->integer('question_id');$t->integer('option_id')->nullable();$t->integer('student_id')->default(1);$t->string('selected_option')->nullable();$t->timestamps();});
         DB::table('exams')->insert(['id'=>1,'questions_per_session'=>160]);
         DB::table('exam_sessions')->insert(['id'=>1,'exam_id'=>1]);
         foreach(range(1,160) as $i) DB::table('questions')->insert(['id'=>$i,'exam_id'=>1,'question_text'=>"Question $i"]);
@@ -198,5 +198,135 @@ class SessionQuestionAssignmentTest extends TestCase
         DB::table('exams')->update(['status'=>'active']);
         $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
         \App\Services\Exams\QuestionBankProtection::assertQuestionMutable(\App\Models\Question::findOrFail(1));
+    }
+
+    public function test_answer_persistence_updates_without_duplicate_rows_and_rolls_back_invalid_batch(): void
+    {
+        DB::table('exam_sessions')->update(['started_at'=>now()]);
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        DB::table('options')->insert([['id'=>1,'question_id'=>1],['id'=>2,'question_id'=>1]]);
+        $service = new \App\Services\Exams\SessionAnswerPersistence;
+        $this->assertSame(1, $service->save(1, 1, [1=>1]));
+        $this->assertSame(1, $service->save(1, 1, [1=>2]));
+        $this->assertSame(1, DB::table('responses')->count());
+        try {
+            $service->save(1, 1, [1=>1, 2=>2]);
+            $this->fail('Invalid batch accepted');
+        } catch (\DomainException $e) {
+            $this->assertSame('2', DB::table('responses')->value('selected_option'));
+        }
+    }
+
+    public function test_answer_persistence_rejects_expired_session(): void
+    {
+        DB::table('exam_sessions')->update(['started_at'=>now()->subHours(2)]);
+        $this->expectException(\DomainException::class);
+        (new \App\Services\Exams\SessionAnswerPersistence)->save(1, 1, [1=>1]);
+    }
+    public function test_recovery_evidence_is_idempotent_and_does_not_change_responses(): void
+    {
+        DB::connection()->getSchemaBuilder()->create('exam_answer_recovery_requests', function (Blueprint $t) {
+            $t->increments('id'); $t->integer('exam_session_id'); $t->integer('student_id');
+            $t->string('fingerprint'); $t->text('answers'); $t->timestamp('received_at');
+            $t->unique(['exam_session_id', 'fingerprint']);
+        });
+        DB::table('exam_sessions')->update(['started_at'=>now()]);
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        DB::table('options')->insert([['id'=>1,'question_id'=>1],['id'=>2,'question_id'=>1]]);
+        (new \App\Services\Exams\SessionAnswerPersistence)->save(1, 1, [1=>1]);
+        DB::table('exam_sessions')->update(['started_at'=>now()->subHours(2)]);
+        $service = new \App\Services\Exams\AnswerRecoveryEvidence;
+        $service->record(1, 1, [1=>2]);
+        $service->record(1, 1, [1=>'2']);
+        $this->assertSame(1, DB::table('exam_answer_recovery_requests')->count());
+        $this->assertSame('1', DB::table('responses')->value('selected_option'));
+    }
+    private function prepareRecoveryDecision(bool $authorized = true): void
+    {
+        $container = Facade::getFacadeApplication();
+        \Illuminate\Container\Container::setInstance($container);
+        $container->instance('auth', new class($authorized) {
+            public function __construct(private bool $authorized) {}
+            public function user() {
+                return new class($this->authorized) {
+                    public int $id = 99;
+                    public function __construct(private bool $authorized) {}
+                    public function hasAnyRole($roles) { return $this->authorized; }
+                };
+            }
+        });
+        \Illuminate\Support\Facades\Auth::clearResolvedInstance('auth');
+        $schema = DB::connection()->getSchemaBuilder();
+        $schema->create('exam_answer_recovery_requests', function (Blueprint $t) {
+            $t->increments('id'); $t->integer('exam_session_id'); $t->integer('student_id'); $t->text('answers');
+        });
+        $schema->create('exam_answer_recovery_decisions', function (Blueprint $t) {
+            $t->increments('id'); $t->integer('request_id')->unique(); $t->integer('reviewer_id');
+            $t->string('decision'); $t->text('reason'); $t->text('approved_answers');
+            $t->integer('previous_score')->nullable(); $t->integer('new_score')->nullable(); $t->timestamp('decided_at');
+        });
+        DB::table('exam_sessions')->update(['started_at'=>now()->subHours(2)]);
+        (new SessionQuestionAssignment)->ensure(ExamSession::findOrFail(1));
+        DB::table('exam_sessions')->update(['completed_at'=>now()->subHour(),'score'=>0]);
+        DB::table('options')->insert(['id'=>1,'question_id'=>1,'is_correct'=>true]);
+        DB::table('exam_answer_recovery_requests')->insert(['id'=>1,'exam_session_id'=>1,'student_id'=>1,'answers'=>'{"1":1}']);
+    }
+
+    public function test_recovery_approval_recalculates_and_records_decision(): void
+    {
+        $this->prepareRecoveryDecision();
+        (new \App\Services\Exams\AnswerRecoveryDecision)->decide(1,[1],'Verified incident',true);
+        $this->assertSame(1, DB::table('exam_sessions')->value('score'));
+        $this->assertSame('approved', DB::table('exam_answer_recovery_decisions')->value('decision'));
+        $this->assertSame(99, DB::table('exam_answer_recovery_decisions')->value('reviewer_id'));
+        $this->assertSame(1, DB::table('responses')->count());
+        $this->expectException(\DomainException::class);
+        (new \App\Services\Exams\AnswerRecoveryDecision)->decide(1,[1],'Repeated',true);
+    }
+
+    public function test_recovery_rejection_does_not_change_score(): void
+    {
+        $this->prepareRecoveryDecision();
+        (new \App\Services\Exams\AnswerRecoveryDecision)->decide(1,[],'Insufficient evidence',false);
+        $this->assertSame(0, DB::table('exam_sessions')->value('score'));
+        $this->assertSame(0, DB::table('responses')->count());
+        $this->assertSame('rejected', DB::table('exam_answer_recovery_decisions')->value('decision'));
+    }
+
+    public function test_recovery_invalid_selection_rolls_back(): void
+    {
+        $this->prepareRecoveryDecision();
+        try {
+            (new \App\Services\Exams\AnswerRecoveryDecision)->decide(1,[1,2],'Incident',true);
+            $this->fail('Expected rejection');
+        } catch (\DomainException $e) {
+            $this->assertSame(0, DB::table('responses')->count());
+            $this->assertSame(0, DB::table('exam_answer_recovery_decisions')->count());
+        }
+    }
+    public function test_recovery_denies_unauthorized_reviewer(): void
+    {
+        $this->prepareRecoveryDecision(false);
+        try {
+            (new \App\Services\Exams\AnswerRecoveryDecision)->decide(1,[1],'Incident',true);
+            $this->fail('Expected authorization failure');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+            $this->assertSame(0, DB::table('responses')->count());
+            $this->assertSame(0, DB::table('exam_answer_recovery_decisions')->count());
+        }
+    }
+
+    public function test_recovery_preserves_existing_answer(): void
+    {
+        $this->prepareRecoveryDecision();
+        DB::table('responses')->insert(['exam_session_id'=>1,'question_id'=>1,'student_id'=>1,'selected_option'=>'2']);
+        try {
+            (new \App\Services\Exams\AnswerRecoveryDecision)->decide(1,[1],'Incident',true);
+            $this->fail('Expected conflict rejection');
+        } catch (\DomainException $e) {
+            $this->assertSame('2', DB::table('responses')->value('selected_option'));
+            $this->assertSame(0, DB::table('exam_answer_recovery_decisions')->count());
+        }
     }
 }

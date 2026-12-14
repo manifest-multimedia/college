@@ -1,4 +1,4 @@
-<div class="container my-5" x-data="examV2Manager()" x-init="initExam()">
+<div class="container my-5" x-data="examV2Manager()" x-init="initExam()" x-on:exam-v2-time-expired.window="submitWithSync(true)">
     @php
         $isPreview = $isPreview ?? false;
         $readOnlyMode = $readOnlyMode ?? false;
@@ -77,7 +77,7 @@
                                         :hasExtraTime="$examSession->extra_time_minutes > 0"
                                         :extraTimeMinutes="$examSession->extra_time_minutes ?? 0" 
                                         :isRestored="$examSession->is_restored ?? false"
-                                        :debug="false" 
+                                        :debug="false" :deferSubmission="true"
                                         class="mt-3" />
                                 @elseif ($readOnlyMode && $readOnlyReason === 'completed')
                                     <div class="alert alert-info mt-3 mb-0">
@@ -387,7 +387,7 @@
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
                         <i class="bi bi-x-circle me-2"></i>Cancel
                     </button>
-                    <button type="button" class="btn btn-success" onclick="confirmV2Submit()" id="confirmSubmitBtn">
+                    <button type="button" class="btn btn-success" x-on:click="submitWithSync()" id="confirmSubmitBtn">
                         <i class="bi bi-check2-circle me-2"></i>Submit Exam
                     </button>
                 </div>
@@ -552,6 +552,9 @@
                 // State
                 responses: @js(collect($questions)->mapWithKeys(fn($q) => [$q['id'] => $q['selected_answer'] ?? null])->toArray()),
                 pendingSync: {},
+                syncInFlight: false,
+                submitting: false,
+                expired: false,
                 flaggedQuestions: @js($flaggedQuestions ?? []),
                 pendingFlags: {}, // {questionId: 'flag' or 'unflag'}
                 pendingFlagsCount: 0,
@@ -594,6 +597,7 @@
                 // Initialization
                 initExam() {
                     this.loadFromLocalStorage();
+                    if (this.expired) this.$nextTick(() => this.submitWithSync(true));
                     this.updateAnsweredCount();
                     // Wait for DOM to be ready before updating tracker UI
                     this.$nextTick(() => {
@@ -643,7 +647,9 @@
                         if (stored) {
                             const data = JSON.parse(stored);
                             // Only load pending sync items, don't override backend responses
+                            this.expired = data.expired === true;
                             this.pendingSync = data.pendingSync || {};
+                            Object.assign(this.responses, this.pendingSync);
                             this.pendingSyncCount = Object.keys(this.pendingSync).length;
                             console.log('Loaded pendingSync from localStorage:', this.pendingSync);
                         }
@@ -657,6 +663,7 @@
                         const data = {
                             responses: this.responses,
                             pendingSync: this.pendingSync,
+                            expired: this.expired,
                             timestamp: new Date().toISOString()
                         };
                         localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
@@ -671,6 +678,7 @@
 
                 // Answer Management
                 handleAnswerChange(questionId, answerId) {
+                    if (this.expired || this.submitting) return;
                     // Immediately update local state
                     this.responses[questionId] = answerId;
                     this.pendingSync[questionId] = answerId;
@@ -835,6 +843,7 @@
                 },
 
                 async clearResponse(questionId) {
+                    if (this.expired || this.submitting || this.syncInFlight) return;
                     console.log('Clearing response for question:', questionId);
                     
                     try {
@@ -890,6 +899,41 @@
                     }, this.SYNC_INTERVAL_MS);
                 },
 
+                async submitWithSync(expired = false) {
+                    if (expired) {
+                        this.expired = true;
+                        this.saveToLocalStorage();
+                    }
+                    if (this.submitting) return;
+                    expired = this.expired;
+                    this.submitting = true;
+                    const modal = bootstrap.Modal.getInstance(document.getElementById('v2SubmitConfirmModal'));
+                    modal?.hide();
+                    const controls = Array.from(document.querySelectorAll('input[name^="responses["], #submitBtn, #confirmSubmitBtn')).filter(el => !el.disabled);
+                    controls.forEach(el => el.disabled = true);
+                    try {
+                        while (this.syncInFlight) await new Promise(resolve => setTimeout(resolve, 50));
+                        if (this.pendingSyncCount > 0) await this.syncNow();
+                        if (this.pendingSyncCount > 0) {
+                            if (!expired || !this.isOnline) throw new Error('Unsaved answers remain. Reconnect and try again.');
+                            const evidence = await @this.call('recordRecoveryEvidence', {...this.pendingSync});
+                            if (!evidence.success) throw new Error('Recovery evidence could not be recorded. Keep this page open and contact the administrator.');
+                            alert('Unsaved answers have been recorded for administrator review. They have not been graded.');
+                        }
+                        if (expired) {
+                            const result = await @this.call('examTimeExpired');
+                            if (!result.success) throw new Error(result.message || 'Automatic submission failed.');
+                        } else {
+                            await @this.call('submitExam');
+                        }
+                    } catch (error) {
+                        alert(error.message || 'Submission failed. Please try again.');
+                    } finally {
+                        this.submitting = false;
+                        if (!this.expired) controls.forEach(el => el.disabled = false);
+                    }
+                },
+
                 async syncNow() {
                     if (this.pendingSyncCount === 0) {
                         console.log('No pending changes to sync');
@@ -902,6 +946,8 @@
                         return;
                     }
 
+                    if (this.syncInFlight) return false;
+                    this.syncInFlight = true;
                     this.syncStatus = 'syncing';
                     
                     // CRITICAL: Capture the questions we're about to sync BEFORE the async call
@@ -914,19 +960,23 @@
                     try {
                         const result = await @this.syncResponsesBatch(questionsToSync);
                         
-                        if (result.success) {
+                        if (result.success && result.synced_count === questionIdsToSync.length) {
                             console.log('Sync successful:', result);
                             
                             // Merge synced responses into main responses object
                             // This ensures the UI keeps showing which questions are answered
                             questionIdsToSync.forEach(questionId => {
-                                this.responses[questionId] = questionsToSync[questionId];
+                                if (this.pendingSync[questionId] === questionsToSync[questionId]) {
+                                    this.responses[questionId] = questionsToSync[questionId];
+                                }
                             });
                             
                             // Only remove the questions that were actually synced
                             // This preserves any new questions answered during the sync
                             questionIdsToSync.forEach(questionId => {
-                                delete this.pendingSync[questionId];
+                                if (this.pendingSync[questionId] === questionsToSync[questionId]) {
+                                    delete this.pendingSync[questionId];
+                                }
                             });
                             
                             // Recalculate pending sync count
@@ -958,6 +1008,8 @@
                         
                         // Retry after 5 seconds
                         setTimeout(() => this.syncNow(), 5000);
+                    } finally {
+                        this.syncInFlight = false;
                     }
                 },
 
@@ -971,6 +1023,7 @@
                     window.addEventListener('online', () => {
                         console.log('Back online');
                         this.isOnline = true;
+                        if (this.expired) { this.submitWithSync(true); return; }
                         this.syncStatus = 'synced';
                         if (this.pendingSyncCount > 0) {
                             this.syncNow();
@@ -991,23 +1044,6 @@
         function showV2SubmitConfirmation() {
             const modal = new bootstrap.Modal(document.getElementById('v2SubmitConfirmModal'));
             modal.show();
-        }
-
-        // Confirm and submit the exam via Livewire
-        function confirmV2Submit() {
-            // Close the modal
-            const modal = bootstrap.Modal.getInstance(document.getElementById('v2SubmitConfirmModal'));
-            modal.hide();
-            
-            // Disable submit button to prevent double submission
-            const submitBtn = document.getElementById('submitBtn');
-            if (submitBtn) {
-                submitBtn.disabled = true;
-                submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Submitting...';
-            }
-            
-            // Submit via Livewire
-            @this.call('submitExam');
         }
 
         function scrollToQuestion(questionNumber) {

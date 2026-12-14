@@ -3,6 +3,9 @@
 namespace App\Console\Commands;
 
 use App\Models\Exam;
+use App\Models\ExamSession;
+use App\Services\ResultsService;
+use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 
@@ -31,7 +34,7 @@ class UpdateExamStatuses extends Command
         $updatedCount = 0;
 
         // Get all exams that aren't already completed
-        $exams = Exam::where('status', '!=', 'completed')->get();
+        $exams = Exam::withoutEvents(fn () => Exam::where('status', '!=', 'completed')->get());
 
         foreach ($exams as $exam) {
             $oldStatus = $exam->status;
@@ -44,21 +47,29 @@ class UpdateExamStatuses extends Command
                 
                 $this->info("Exam #{$exam->id} ({$exam->title}): {$oldStatus} → {$newStatus}");
 
-                // When an exam transitions to completed, auto-complete any lingering active student sessions
-                if ($newStatus === 'completed') {
-                    $closedSessions = $exam->sessions()
-                        ->whereNull('completed_at')
-                        ->update([
-                            'completed_at' => $now,
-                            'auto_submitted' => true,
-                        ]);
 
-                    if ($closedSessions > 0) {
-                        $this->info("  └ Auto-closed {$closedSessions} active student session(s) for Exam #{$exam->id}");
-                    }
-                }
             }
         }
+
+        // Reconcile sessions even when a model retrieval already closed the exam.
+        ExamSession::whereNull('completed_at')
+            ->whereHas('exam', fn ($query) => $query->where('status', 'completed'))
+            ->select('id')->chunkById(100, function ($sessions) use ($now) {
+                foreach ($sessions as $session) {
+                    DB::transaction(function () use ($session, $now) {
+                        $locked = ExamSession::query()->lockForUpdate()->find($session->id);
+                        if (! $locked || $locked->completed_at || ! $locked->adjusted_completion_time
+                            || $now->lt($locked->adjusted_completion_time)) {
+                            return;
+                        }
+                        $locked->update([
+                            'completed_at' => $now,
+                            'auto_submitted' => true,
+                            'score' => app(ResultsService::class)->calculateOnlineExamScore($locked)['correct_answers'],
+                        ]);
+                    }, 3);
+                }
+            });
 
         if ($updatedCount > 0) {
             $this->info("Updated {$updatedCount} exam(s).");

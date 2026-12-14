@@ -270,47 +270,8 @@ class OnlineExaminationV2 extends Component
                 return ['success' => false, 'message' => 'Exam is in read-only mode'];
             }
 
-            $syncedCount = 0;
-
-            DB::transaction(function () use ($responses, &$syncedCount) {
-                // Get valid question IDs for this exam session
-                $validQuestionIds = \App\Models\ExamSessionQuestion::where('exam_session_id', $this->examSession->id)
-                    ->pluck('question_id')
-                    ->toArray();
-
-                $dataToUpsert = [];
-
-                foreach ($responses as $questionId => $answer) {
-                    // Validate question belongs to this exam session
-                    if (! in_array($questionId, $validQuestionIds)) {
-                        Log::warning('V2: Attempted to save response for invalid question', [
-                            'session_id' => $this->examSession->id,
-                            'question_id' => $questionId,
-                            'valid_questions' => $validQuestionIds,
-                        ]);
-
-                        continue;
-                    }
-
-                    $dataToUpsert[] = [
-                        'exam_session_id' => $this->examSession->id,
-                        'question_id' => $questionId,
-                        'student_id' => $this->user->id,
-                        'selected_option' => $answer,
-                        'updated_at' => now(),
-                        'created_at' => now(),
-                    ];
-                }
-
-                if (! empty($dataToUpsert)) {
-                    Response::upsert(
-                        $dataToUpsert,
-                        ['exam_session_id', 'question_id', 'student_id'],
-                        ['selected_option', 'updated_at']
-                    );
-                    $syncedCount = count($dataToUpsert);
-                }
-            });
+            $syncedCount = app(\App\Services\Exams\SessionAnswerPersistence::class)
+                ->save($this->examSession->id, $this->user->id, $responses);
 
             $this->lastSyncedAt = now();
             $this->pendingSyncCount = 0;
@@ -431,20 +392,16 @@ class OnlineExaminationV2 extends Component
                 return ['success' => false, 'message' => 'Exam is in read-only mode'];
             }
 
-            // Validate question belongs to this exam session
-            $validQuestionIds = \App\Models\ExamSessionQuestion::where('exam_session_id', $this->examSession->id)
-                ->pluck('question_id')
-                ->toArray();
-
-            if (! in_array($questionId, $validQuestionIds)) {
-                return ['success' => false, 'message' => 'Invalid question'];
-            }
-
-            // Try to delete the response from database
-            $deleted = Response::where('exam_session_id', $this->examSession->id)
-                ->where('question_id', $questionId)
-                ->where('student_id', $this->user->id)
-                ->delete();
+            $deleted = DB::transaction(function () use ($questionId) {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                app(\App\Services\Exams\SessionAnswerPersistence::class)->assertWritable($locked, $this->user->id);
+                if (! $locked->sessionQuestions()->where('question_id', $questionId)->exists()) {
+                    throw new \DomainException('Invalid question.');
+                }
+                return Response::where('exam_session_id', $locked->id)
+                    ->where('question_id', $questionId)
+                    ->where('student_id', $locked->student_id)->delete();
+            }, 3);
 
             // Update local questions array regardless of database deletion
             // This handles pending unsynced responses
@@ -525,71 +482,40 @@ class OnlineExaminationV2 extends Component
     #[On('auto-submit')]
     public function autoSubmit()
     {
-        if ($this->examSession && ! $this->examSession->completed_at) {
-            $this->examSession->update([
-                'completed_at' => now(),
-                'auto_submitted' => true,
-                'score' => app(\App\Services\ResultsService::class)->calculateOnlineExamScore($this->examSession)['correct_answers'],
-            ]);
-
-            $this->readOnlyMode = true;
-            $this->showModal = true;
-            $this->modalMessage = 'Your exam has been automatically submitted due to time expiration.';
-        }
+        return $this->examTimeExpired();
     }
 
-    /**
-     * Called by timer component when exam time expires
-     * This method is required for compatibility with the exam timer component
-     */
     public function examTimeExpired()
     {
         try {
-            if ($this->examSession && ! $this->examSession->completed_at) {
-                $timeExpiredAt = now();
-
-                // Log the expiration
-                Log::info('V2: Exam time expired - automatic submission triggered by timer component', [
-                    'session_id' => $this->examSession->id,
-                    'student_id' => $this->user->id,
-                    'exam_id' => $this->exam->id,
-                    'time' => $timeExpiredAt,
-                ]);
-
-                // Update the session with completion info
-                $this->examSession->update([
-                    'completed_at' => $timeExpiredAt,
+            $this->ensureRegisteredDeviceAccess();
+            $completedAt = DB::transaction(function () {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                if ((int) $locked->student_id !== (int) $this->user->id || $this->readOnlyMode) {
+                    throw new \DomainException('Examination session is not writable.');
+                }
+                if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
+                    return $locked->completed_at;
+                }
+                $deadline = $locked->adjusted_completion_time;
+                if (now()->lt($deadline)) {
+                    throw new \DomainException('Examination time has not expired.');
+                }
+                $completedAt = now();
+                $locked->update([
+                    'completed_at' => $completedAt,
                     'auto_submitted' => true,
-                    'score' => app(\App\Services\ResultsService::class)->calculateOnlineExamScore($this->examSession)['correct_answers'],
+                    'score' => app(\App\Services\ResultsService::class)->calculateOnlineExamScore($locked)['correct_answers'],
                 ]);
-
-                $this->readOnlyMode = true;
-                $this->showModal = true;
-                $this->modalMessage = 'Time expired! Your exam has been automatically submitted.';
-
-                // Return status for the JS callback
-                return [
-                    'success' => true,
-                    'message' => 'Time expired! Your exam has been automatically submitted.',
-                    'submittedAt' => $timeExpiredAt->toIso8601String(),
-                ];
-            }
-
-            return [
-                'success' => false,
-                'message' => 'Exam already submitted',
-            ];
-        } catch (\Exception $e) {
-            Log::error('V2: Error during exam time expiration', [
-                'error' => $e->getMessage(),
-                'session_id' => $this->examSession->id ?? null,
-                'student_id' => $this->user->id ?? null,
-            ]);
-
-            return [
-                'success' => false,
-                'message' => 'An error occurred during submission',
-            ];
+                return $completedAt;
+            }, 3);
+            $this->readOnlyMode = true;
+            $this->showModal = true;
+            $this->modalMessage = 'Time expired! Your exam has been automatically submitted.';
+            return ['success' => true, 'submittedAt' => $completedAt->toIso8601String()];
+        } catch (\Throwable $e) {
+            Log::warning('V2 automatic submission failed', ['session_id' => $this->examSession->id ?? null, 'error' => $e->getMessage()]);
+            return ['success' => false, 'message' => $e instanceof \DomainException ? $e->getMessage() : 'Automatic submission failed.'];
         }
     }
 
@@ -604,26 +530,20 @@ class OnlineExaminationV2 extends Component
         }
 
         try {
-            $answeredCount = Response::where('exam_session_id', $this->examSession->id)
-                ->where('student_id', $this->user->id)
-                ->whereNotNull('selected_option')
-                ->count();
-
-            DB::transaction(function () use ($answeredCount) {
-                $this->examSession->update([
+            DB::transaction(function () {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                if ((int) $locked->student_id !== (int) $this->user->id) {
+                    throw new \DomainException('Invalid examination session.');
+                }
+                if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
+                    return;
+                }
+                $locked->update([
                     'completed_at' => now(),
                     'auto_submitted' => false,
-                    'score' => app(\App\Services\ResultsService::class)->calculateOnlineExamScore($this->examSession)['correct_answers'],
+                    'score' => app(\App\Services\ResultsService::class)->calculateOnlineExamScore($locked)['correct_answers'],
                 ]);
-
-                Log::info('V2 Exam Submitted', [
-                    'exam_session_id' => $this->examSession->id,
-                    'student_id' => $this->user->id,
-                    'answered_count' => $answeredCount,
-                    'total_questions' => count($this->questions),
-                    'last_sync' => $this->lastSyncedAt,
-                ]);
-            });
+            }, 3);
 
             session()->flash('message', 'Exam submitted successfully.');
 
@@ -636,6 +556,19 @@ class OnlineExaminationV2 extends Component
             ]);
 
             session()->flash('error', 'Failed to submit exam. Please try again.');
+        }
+    }
+
+    public function recordRecoveryEvidence(array $answers): array
+    {
+        $this->ensureRegisteredDeviceAccess();
+        try {
+            app(\App\Services\Exams\AnswerRecoveryEvidence::class)
+                ->record($this->examSession->id, $this->user->id, $answers);
+            return ['success' => true];
+        } catch (\Throwable $e) {
+            Log::warning('Recovery evidence rejected', ['session_id' => $this->examSession->id, 'error' => $e->getMessage()]);
+            return ['success' => false];
         }
     }
 
@@ -663,7 +596,7 @@ class OnlineExaminationV2 extends Component
         $examDuration = (int) $this->exam->duration;
         $extraTime = (int) ($this->examSession->extra_time_minutes ?? 0);
         $totalDuration = $examDuration + $extraTime;
-        $adjustedCompletionTime = Carbon::parse($this->examSession->started_at)->addMinutes($totalDuration);
+        $adjustedCompletionTime = $this->examSession->adjusted_completion_time;
 
         return view('livewire.online-examination-v2', [
             'remainingTime' => $this->remainingTime,

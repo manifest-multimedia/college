@@ -228,6 +228,11 @@ Route::middleware([
             return view('examcenter');
         })->name('examcenter');
 
+        Route::get('/exam-answer-recovery', function () {
+            abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin']), 403);
+            return view('exam-answer-recovery');
+        })->name('exams.answer-recovery');
+
         // DEPRECATED: Exam Sessions route - This functionality is now handled by the Exam Audit Tool
         // Route::get('/exam-sessions', \App\Livewire\ExamSessions::class)->name('examsessions');
 
