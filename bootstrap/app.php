@@ -39,5 +39,12 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {
+        $exceptions->report(function (\Throwable $exception) {
+            if ($exception instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface
+                && $exception->getStatusCode() < 500) {
+                return;
+            }
+            app(\App\Services\Support\IncidentReporter::class)->report($exception);
+        });
         $exceptions->dontFlash(['password', 'password_confirmation', 'current_password', 'api_key']);
     })->create();
