@@ -131,4 +131,19 @@ class AuthorizationIntegrityTest extends TestCase
             $this->assertSame(1, DB::table('role_permission_change_logs')->where('role_id', $role->id)->count());
         } finally { DB::rollBack(); }
     }
+    public function test_audit_dashboard_is_restricted_and_filters_recorded_changes(): void
+    {
+        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
+        DB::beginTransaction();
+        try {
+            $admin = User::factory()->create();
+            $admin->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            $ordinary = User::factory()->create();
+            $role = Role::firstOrCreate(['name'=>'Synthetic audit target','guard_name'=>'web']);
+            app(UserAccess::class)->update($ordinary, [$role->id], [], $admin->id);
+            $this->actingAs($ordinary)->get(route('settings.authorization-audit'))->assertForbidden();
+            $this->actingAs($admin)->get(route('settings.authorization-audit', ['type'=>'user','actor'=>$admin->id,'target'=>$ordinary->id]))->assertOk()->assertSee('Synthetic audit target')->assertSee('1 recorded changes');
+            $this->get(route('settings.authorization-audit', ['type'=>'role','actor'=>$admin->id]))->assertOk()->assertSee('No recorded changes match these filters.');
+        } finally { DB::rollBack(); }
+    }
 }

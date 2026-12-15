@@ -19,6 +19,9 @@ Route::get('/mcq', function () {
 
 Route::post('/upload-file', [FileUploadController::class, 'upload'])->name('file.upload');
 
+Route::get('/settings/authorization-audit', \App\Http\Controllers\AuthorizationAuditController::class)
+    ->middleware(['auth:sanctum', 'role:System|Super Admin'])->name('settings.authorization-audit');
+
 // Lecturer-safe academic answer review; does not expose Exam Audit or device logs.
 Route::middleware(['auth:sanctum', 'role:System|Super Admin|Administrator|Academic Officer|Lecturer'])->group(function () {
     Route::get('/exams/answer-review', [\App\Http\Controllers\Exams\StudentAnswerReviewController::class, 'index'])->name('exams.answer-review.index');
