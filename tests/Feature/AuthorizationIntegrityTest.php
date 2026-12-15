@@ -181,4 +181,18 @@ class AuthorizationIntegrityTest extends TestCase
             $this->assertTrue($user->fresh()->permissions->isEmpty());
         } finally { DB::rollBack(); DB::purge('authcentral'); }
     }
+    public function test_role_reconciliation_is_read_only_and_system_restricted(): void
+    {
+        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
+        DB::beginTransaction();
+        try {
+            $admin = User::factory()->create();
+            $admin->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            $ordinary = User::factory()->create(['name'=>'Synthetic roleless reconciliation']);
+            $this->actingAs($ordinary)->get(route('settings.role-reconciliation'))->assertForbidden();
+            $this->actingAs($admin)->get(route('settings.role-reconciliation', ['category'=>'other']))->assertOk()->assertSee('Manual review required');
+            $this->post(route('settings.role-reconciliation'))->assertStatus(405);
+            $this->assertTrue($ordinary->fresh()->roles->isEmpty());
+        } finally { DB::rollBack(); }
+    }
 }
