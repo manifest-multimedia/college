@@ -199,21 +199,11 @@ class UserManagement extends Component
         $this->validate();
 
         try {
-            if (! auth()->user()->hasRole('System')) {
-                $systemRole = Role::where('name', 'System')->first();
-                if ($systemRole) {
-                    $this->selectedRoles = array_values(array_diff($this->selectedRoles, [$systemRole->id]));
-                    if ($this->editMode) {
-                        $existingUser = User::find($this->userId);
-                        if ($existingUser && $existingUser->hasRole('System')) {
-                            $this->selectedRoles[] = $systemRole->id;
-                        }
-                    }
-                }
-            }
-
             $user = \Illuminate\Support\Facades\DB::transaction(function () {
                 $user = $this->editMode ? User::query()->lockForUpdate()->findOrFail($this->userId) : new User;
+                if (! auth()->user()->hasRole('System') && ($user->hasRole('System') || Role::where('name', 'System')->whereIn('id', $this->selectedRoles)->exists())) {
+                    throw new \DomainException('System accounts and grants are protected.');
+                }
                 $user->name = $this->name;
                 $user->email = $this->email;
                 $user->phone = $this->phone;
@@ -251,8 +241,14 @@ class UserManagement extends Component
 
     public function deleteUser()
     {
+        abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
         try {
             $user = User::findOrFail($this->userId);
+
+            if ($user->hasRole('System') && ! auth()->user()->hasRole('System')) {
+                session()->flash('error', 'System accounts are protected.');
+                return;
+            }
 
             // Check if attempting to delete self
             if ($user->id === auth()->id()) {

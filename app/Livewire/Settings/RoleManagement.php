@@ -189,10 +189,8 @@ class RoleManagement extends Component
     public function saveRole()
     {
         abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
-        // Skip validation in view mode
-        if (! $this->viewMode) {
-            $this->validate();
-        }
+        abort_if($this->viewMode, 403);
+        $this->validate();
 
         if (strcasecmp($this->name, 'System') === 0 && ! auth()->user()->hasRole('System')) {
             session()->flash('error', 'The System role name is reserved.');
@@ -272,6 +270,7 @@ class RoleManagement extends Component
 
     public function deleteRole()
     {
+        abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
         try {
             $role = Role::findOrFail($this->roleId);
 
