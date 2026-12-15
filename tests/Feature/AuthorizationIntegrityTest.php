@@ -195,4 +195,35 @@ class AuthorizationIntegrityTest extends TestCase
             $this->assertTrue($ordinary->fresh()->roles->isEmpty());
         } finally { DB::rollBack(); }
     }
+    public function test_student_recovery_requires_approval_and_preserves_access_history(): void
+    {
+        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
+        DB::beginTransaction();
+        try {
+            $admin = User::factory()->create();
+            $admin->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            $studentRole = Role::firstOrCreate(['name'=>'Student','guard_name'=>'web']);
+            $permission = Permission::firstOrCreate(['name'=>'Synthetic recovery permission','guard_name'=>'web']);
+            $user = User::factory()->create();
+            $user->givePermissionTo($permission);
+            $student = \App\Models\Student::withoutEvents(fn () => \App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Recovery','student_id'=>'SYNTH/RECOVERY/001','user_id'=>$user->id,'status'=>'active']));
+            $url = route('settings.role-reconciliation.recover', $user->id);
+            $data = ['confirm'=>'1','reason'=>'Verified synthetic student entitlement'];
+            $this->actingAs($user)->post($url,$data)->assertForbidden();
+            $this->actingAs($admin)->postJson($url,['reason'=>$data['reason']])->assertUnprocessable();
+            $student->updateQuietly(['status'=>'inactive']);
+            $this->post($url,$data)->assertStatus(409);
+            $student->updateQuietly(['status'=>'active']);
+            $this->post($url,$data)->assertRedirect(route('settings.role-reconciliation'));
+            $this->assertTrue($user->fresh()->hasRole($studentRole));
+            $this->assertTrue($user->fresh()->hasDirectPermission($permission));
+            $this->assertDatabaseHas('authorization_change_logs',['user_id'=>$user->id,'actor_id'=>$admin->id,'reason'=>$data['reason']]);
+            $this->post($url,$data)->assertStatus(409);
+            app(UserAccess::class)->update($user, [], [$permission->id], $admin->id);
+            $this->post($url,$data)->assertStatus(409);
+            $this->assertTrue($user->fresh()->roles->isEmpty());
+            $other = User::factory()->create();
+            $this->post(route('settings.role-reconciliation.recover',$other->id),$data)->assertStatus(409);
+        } finally { DB::rollBack(); }
+    }
 }
