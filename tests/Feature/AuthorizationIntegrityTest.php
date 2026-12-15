@@ -146,4 +146,39 @@ class AuthorizationIntegrityTest extends TestCase
             $this->get(route('settings.authorization-audit', ['type'=>'role','actor'=>$admin->id]))->assertOk()->assertSee('No recorded changes match these filters.');
         } finally { DB::rollBack(); }
     }
+    public function test_authcentral_database_projection_preserves_local_authority(): void
+    {
+        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
+        config(['authentication.method'=>'authcentral', 'database.connections.authcentral'=>['driver'=>'sqlite','database'=>':memory:','prefix'=>'']]);
+        DB::purge('authcentral');
+        $remote = DB::connection('authcentral');
+        $remote->statement('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, name TEXT, password TEXT, status TEXT, student_id TEXT, phone TEXT, updated_at TEXT)');
+        $remote->statement('CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, guard_name TEXT)');
+        $remote->statement('CREATE TABLE model_has_roles (role_id INTEGER, model_type TEXT, model_id INTEGER)');
+        DB::beginTransaction();
+        try {
+            $user = User::factory()->create();
+            $role = Role::firstOrCreate(['name'=>'Synthetic remote mapping','guard_name'=>'web']);
+            $permission = Permission::firstOrCreate(['name'=>'Synthetic remote permission','guard_name'=>'web']);
+            app(UserAccess::class)->update($user, [$role->id], [$permission->id], null);
+            $remote->table('users')->insert(['id'=>1,'email'=>$user->email,'name'=>$user->name,'status'=>'inactive']);
+            $remote->table('roles')->insert(['id'=>1,'name'=>'Staff','guard_name'=>'web']);
+            $remote->table('model_has_roles')->insert(['role_id'=>1,'model_type'=>User::class,'model_id'=>1]);
+            $bridge = new \App\Services\AuthCentralSyncBridgeService;
+            $this->assertFalse($bridge->syncCollegeUser($user, 'Synthetic-password')['success']);
+            $this->assertSame([1], $remote->table('model_has_roles')->pluck('role_id')->all());
+            $this->assertSame('inactive', $remote->table('users')->value('status'));
+            $this->assertTrue(\Illuminate\Support\Facades\Hash::check('Synthetic-password', $remote->table('users')->value('password')));
+            $this->assertTrue($user->fresh()->hasRole($role));
+            $this->assertTrue($user->fresh()->hasDirectPermission($permission));
+            $remote->table('roles')->insert(['id'=>2,'name'=>$role->name,'guard_name'=>'web']);
+            $this->assertTrue($bridge->syncRoleAssignments($user)['success']);
+            $this->assertSame([2], $remote->table('model_has_roles')->pluck('role_id')->all());
+            app(UserAccess::class)->update($user, [], [], null);
+            $this->assertTrue($bridge->syncCollegeUser($user, 'Another-synthetic-password')['success']);
+            $this->assertSame(0, $remote->table('model_has_roles')->count());
+            $this->assertTrue($user->fresh()->roles->isEmpty());
+            $this->assertTrue($user->fresh()->permissions->isEmpty());
+        } finally { DB::rollBack(); DB::purge('authcentral'); }
+    }
 }
