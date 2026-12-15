@@ -439,8 +439,12 @@ EXPLANATION: 2 + 2 equals 4.
                             };
                             
                             displayPreview(previewData);
-                            $('#import-btn').prop('disabled', false).show();
-                            showSuccess('Preview generated successfully! ' + response.total + ' questions found.');
+                            $('#import-btn').prop('disabled', (response.errors || []).length > 0).show();
+                            if (!(response.errors || []).length) {
+                                showSuccess('Preview generated successfully! ' + response.total + ' questions found.');
+                            } else {
+                                showError(['Resolve the question bank validation issues before importing.']);
+                            }
                         } else {
                             showError(response.errors && response.errors.length > 0
                                 ? response.errors
@@ -453,7 +457,7 @@ EXPLANATION: 2 + 2 equals 4.
                             const errorHtml = '<div class="alert alert-warning mt-3"><h6>Validation Issues Found:</h6><ul class="mb-0">' +
                                 response.errors.slice(0, 15).map(error => '<li>' + error + '</li>').join('') +
                                 (response.errors.length > 15 ? '<li>... and ' + (response.errors.length - 15) + ' more issues</li>' : '') +
-                                '</ul><small class="text-muted">Only valid questions will be imported.</small></div>';
+                                '</ul><small class="text-muted">Import is blocked until these issues are resolved.</small></div>';
                             $('#previewContainer .card-body').append(errorHtml);
                         }
                     } else {
@@ -541,14 +545,8 @@ EXPLANATION: 2 + 2 equals 4.
                     
                     if (xhr.status === 422) {
                         // Validation errors
-                        const errors = xhr.responseJSON.errors;
-                        const errorMessages = [];
-                        
-                        Object.keys(errors).forEach(function(key) {
-                            errors[key].forEach(function(message) {
-                                errorMessages.push(message);
-                            });
-                        });
+                        const errors = (xhr.responseJSON || {}).errors || {};
+                        const errorMessages = Array.isArray(errors) ? errors : Object.values(errors).flat();
                         
                         showError(errorMessages);
                     } else {
@@ -616,7 +614,12 @@ EXPLANATION: 2 + 2 equals 4.
                         };
                         
                         displayPreview(previewData);
-                        showSuccess('Preview generated successfully with column mapping! ' + response.total + ' questions found.');
+                        $('#import-btn').prop('disabled', (response.errors || []).length > 0);
+                        if ((response.errors || []).length) {
+                            showError(response.errors);
+                        } else {
+                            showSuccess('Preview generated successfully with column mapping! ' + response.total + ' questions found.');
+                        }
                     } else {
                         showError([response.message || 'Preview failed']);
                     }
@@ -1074,7 +1077,7 @@ EXPLANATION: 2 + 2 equals 4.
             
             // Add Import Questions button to the preview
             html += '<div class="mt-4 text-center">';
-            html += '<button type="button" id="proceed-import-btn" class="btn btn-success btn-lg">';
+            html += '<button type="button" id="proceed-import-btn" class="btn btn-success btn-lg" ' + (data.errors && data.errors.length > 0 ? 'disabled' : '') + '>';
             html += '<i class="fas fa-upload me-2"></i>Import These Questions';
             html += '</button>';
             html += '</div>';
@@ -1082,8 +1085,8 @@ EXPLANATION: 2 + 2 equals 4.
             $('#previewContent').html(html);
             previewContainer.show();
             
-            // Enable the proceed import button
-            $('#proceed-import-btn').prop('disabled', false);
+            // Never allow a preview with unresolved quality issues to proceed.
+            $('#proceed-import-btn').prop('disabled', !!(data.errors && data.errors.length > 0));
         }
     });
     }

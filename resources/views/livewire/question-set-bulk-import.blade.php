@@ -159,7 +159,7 @@
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            @foreach($previewData as $question)
+                                            @foreach(array_slice($previewData, 0, 20) as $question)
                                                 <tr class="{{ $question['is_valid'] ? '' : 'table-warning' }}">
                                                     <td class="fw-bold">{{ $question['line'] }}</td>
                                                     <td>
@@ -194,7 +194,7 @@
                                     </table>
                                 </div>
 
-                                @if(count($previewData) === 20)
+                                @if(count($previewData) > 20)
                                     <div class="text-muted small mt-2">
                                         <i class="bi bi-info-circle me-1"></i>
                                         Showing first 20 questions. All questions will be imported when confirmed.

@@ -42,6 +42,25 @@
     </div>
 
     <div class="row">
+        @if(!empty($duplicateGroups))
+            <div class="col-12 mb-3">
+                <div class="alert alert-warning">
+                    <strong><i class="bi bi-exclamation-triangle me-1"></i>Question bank review: {{ count($duplicateGroups) }} repeated question groups</strong>
+                    <p class="small mb-2">Older question records may contain duplicates. Compare them and review their configured answers before scheduling an examination.</p>
+                    @foreach($duplicateGroups as $group)
+                        <details class="border rounded p-2 mb-2 bg-white">
+                            <summary>
+                                Question IDs {{ implode(', ', $group['ids']) }}
+                                @if($group['answer_conflict'])
+                                    <span class="badge bg-danger ms-2">Conflicting answer keys</span>
+                                @endif
+                            </summary>
+                            <div class="small mt-2">{{ \Illuminate\Support\Str::limit(strip_tags($group['question_text']), 400) }}</div>
+                        </details>
+                    @endforeach
+                </div>
+            </div>
+        @endif
         <!-- Question Form -->
         <div class="col-lg-8">
             <div class="card">

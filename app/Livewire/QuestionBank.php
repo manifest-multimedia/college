@@ -7,7 +7,9 @@ use App\Models\Option;
 use App\Models\Question;
 use App\Models\QuestionSet;
 use App\Models\Subject;
+use App\Services\Exams\QuestionBankQuality;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Livewire\Component;
 
@@ -406,6 +408,36 @@ class QuestionBank extends Component
     {
         $this->validate();
 
+        // Resolve the destination once, before any records or options are changed.
+        $setId = $this->exam_id
+            ? Exam::find($this->exam_id)?->questionSets()->first()?->id
+            : $this->question_set_id;
+        if (! $setId) {
+            session()->flash('error', 'Select a question set before saving questions.');
+            return;
+        }
+        if ($setId) {
+            $newRows = [];
+            foreach ($this->questions as $index => $questionData) {
+                if (! empty($questionData['id'])) {
+                    continue;
+                }
+                $options = $questionData['options'] ?? [];
+                $correct = array_search(true, array_column($options, 'is_correct'), true);
+                $newRows[] = [
+                    'line' => $index + 1,
+                    'question_text' => $questionData['question_text'] ?? '',
+                    'options' => array_map(fn ($option) => ['text' => $option['option_text'] ?? ''], $options),
+                    'correct_option' => $correct === false ? null : $correct,
+                ];
+            }
+            $issues = QuestionBankQuality::importIssues((int) $setId, $newRows);
+            if ($issues) {
+                session()->flash('error', implode(' ', $issues));
+                return;
+            }
+        }
+
         // Validate that MCQ questions have at least one correct option
         foreach ($this->questions as $index => $questionData) {
             $type = $questionData['type'] ?? 'MCQ';
@@ -427,50 +459,34 @@ class QuestionBank extends Component
             }
         }
 
-        foreach ($this->questions as $index => $questionData) {
-            $questionData['type'] = $questionData['type'] ?? 'MCQ';
+        DB::transaction(function () use ($setId) {
+            foreach ($this->questions as $index => $questionData) {
+                $questionData['type'] = $questionData['type'] ?? 'MCQ';
 
-            // Determine target (exam or question set)
-            $targetQuestionSetId = null;
-            if ($this->exam_id) {
-                $exam = Exam::find($this->exam_id);
-                $targetQuestionSetId = $exam ? $exam->questionSets()->first()?->id : null;
+                $question = Question::updateOrCreate(
+                    ['id' => $questionData['id'] ?? null],
+                    [
+                        'question_set_id' => $setId,
+                        'exam_id' => null,
+                        'question_text' => $questionData['question_text'],
+                        'exam_section' => $questionData['exam_section'] ?? '',
+                        'mark' => $questionData['marks'] ?? 1,
+                        'explanation' => $questionData['explanation'] ?? '',
+                        'type' => $questionData['type'],
+                        'difficulty_level' => $questionData['difficulty_level'] ?? 'medium',
+                    ]
+                );
 
-                if (! $targetQuestionSetId) {
-                    session()->flash('error', 'No question set found for this exam. Please create a question set first.');
-
-                    return;
+                Option::where('question_id', $question->id)->delete();
+                foreach ($questionData['options'] as $optionData) {
+                    Option::create([
+                        'question_id' => $question->id,
+                        'option_text' => $optionData['option_text'],
+                        'is_correct' => $optionData['is_correct'],
+                    ]);
                 }
-            } else {
-                $targetQuestionSetId = $this->question_set_id;
             }
-
-            $question = Question::updateOrCreate(
-                ['id' => $questionData['id'] ?? null],
-                [
-                    'question_set_id' => $targetQuestionSetId,
-                    'exam_id' => null, // Questions now belong to sets, not directly to exams
-                    'question_text' => $questionData['question_text'],
-                    'exam_section' => $questionData['exam_section'] ?? '',
-                    'mark' => $questionData['marks'] ?? 1, // Note: field name is 'mark' not 'marks'
-                    'explanation' => $questionData['explanation'] ?? '',
-                    'type' => $questionData['type'],
-                    'difficulty_level' => $questionData['difficulty_level'] ?? 'medium',
-                ]
-            );
-
-            // Delete existing options
-            Option::where('question_id', $question->id)->delete();
-
-            // Save or update options
-            foreach ($questionData['options'] as $optionData) {
-                Option::create([
-                    'question_id' => $question->id,
-                    'option_text' => $optionData['option_text'],
-                    'is_correct' => $optionData['is_correct'],
-                ]);
-            }
-        }
+        });
         session()->flash('message', 'Questions saved successfully.');
         $this->loadQuestions();
     }
@@ -516,31 +532,32 @@ class QuestionBank extends Component
             $targetQuestionSetId = $this->question_set_id;
         }
 
-        $question = Question::updateOrCreate(
-            ['id' => $questionData['id'] ?? null],
-            [
-                'question_set_id' => $targetQuestionSetId,
-                'exam_id' => null,
-                'question_text' => $questionData['question_text'],
-                'exam_section' => $questionData['exam_section'] ?? '',
-                'mark' => $questionData['marks'] ?? 1,
-                'explanation' => $questionData['explanation'] ?? '',
-                'type' => $questionData['type'],
-                'difficulty_level' => $questionData['difficulty_level'] ?? 'medium',
-            ]
-        );
+        $question = DB::transaction(function () use ($questionData, $targetQuestionSetId) {
+            $question = Question::updateOrCreate(
+                ['id' => $questionData['id'] ?? null],
+                [
+                    'question_set_id' => $targetQuestionSetId,
+                    'exam_id' => null,
+                    'question_text' => $questionData['question_text'],
+                    'exam_section' => $questionData['exam_section'] ?? '',
+                    'mark' => $questionData['marks'] ?? 1,
+                    'explanation' => $questionData['explanation'] ?? '',
+                    'type' => $questionData['type'],
+                    'difficulty_level' => $questionData['difficulty_level'] ?? 'medium',
+                ]
+            );
 
-        // Delete existing options for this question
-        Option::where('question_id', $question->id)->delete();
+            Option::where('question_id', $question->id)->delete();
+            foreach ($questionData['options'] as $optionData) {
+                Option::create([
+                    'question_id' => $question->id,
+                    'option_text' => $optionData['option_text'],
+                    'is_correct' => $optionData['is_correct'],
+                ]);
+            }
 
-        // Save or update options
-        foreach ($questionData['options'] as $optionData) {
-            Option::create([
-                'question_id' => $question->id,
-                'option_text' => $optionData['option_text'],
-                'is_correct' => $optionData['is_correct'],
-            ]);
-        }
+            return $question;
+        });
 
         // Update the question ID in the array (needed for new questions)
         $this->questions[$index]['id'] = $question->id;

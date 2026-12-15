@@ -6,10 +6,12 @@ use App\Imports\QuestionSetImport;
 use App\Models\Option;
 use App\Models\Question;
 use App\Models\QuestionSet;
+use App\Services\Exams\QuestionBankQuality;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Component;
+use Livewire\Attributes\Locked;
 use Livewire\WithFileUploads;
 use Maatwebsite\Excel\Facades\Excel;
 
@@ -17,6 +19,7 @@ class QuestionSetBulkImport extends Component
 {
     use WithFileUploads;
 
+    #[Locked]
     public $questionSetId;
 
     public $questionSet;
@@ -27,6 +30,7 @@ class QuestionSetBulkImport extends Component
 
     public $importFormat = 'excel'; // 'excel' or 'aiken'
 
+    #[Locked]
     public $previewData = [];
 
     public $importResults = null;
@@ -35,6 +39,7 @@ class QuestionSetBulkImport extends Component
 
     public $showPreview = false;
 
+    #[Locked]
     public $validationErrors = [];
 
     protected $rules = [
@@ -107,6 +112,11 @@ class QuestionSetBulkImport extends Component
                 $this->previewAikenFile();
             }
 
+            $this->validationErrors = array_merge(
+                $this->validationErrors,
+                QuestionBankQuality::importIssues((int) $this->questionSetId, $this->previewData)
+            );
+
             $this->showPreview = true;
 
         } catch (\Exception $e) {
@@ -143,10 +153,6 @@ class QuestionSetBulkImport extends Component
 
                 $lineNumber++;
 
-                // Limit preview to first 20 questions
-                if (count($this->previewData) >= 20) {
-                    break;
-                }
             }
 
         } finally {
@@ -227,7 +233,7 @@ class QuestionSetBulkImport extends Component
         $content = file_get_contents($this->file->path());
         $questions = $this->parseAikenContent($content);
 
-        $this->previewData = array_slice($questions, 0, 20); // Limit to first 20 for preview
+        $this->previewData = $questions; // Validate and import every row, not just the preview sample.
     }
 
     private function parseAikenContent($content)
@@ -371,10 +377,16 @@ class QuestionSetBulkImport extends Component
             return;
         }
 
+        // Never trust the earlier preview alone: another lecturer may have
+        // inserted a matching question since the preview was generated.
+        $this->validationErrors = QuestionBankQuality::importIssues((int) $this->questionSetId, $this->previewData);
+        if ($this->validationErrors) {
+            session()->flash('error', 'Duplicate questions were detected. Review the preview before importing.');
+            return;
+        }
+
         try {
             $this->isProcessing = true;
-
-            DB::beginTransaction();
 
             $imported = 0;
             $failed = 0;
@@ -383,24 +395,25 @@ class QuestionSetBulkImport extends Component
             foreach ($this->previewData as $questionData) {
                 try {
                     // Create question
-                    $question = Question::create([
-                        'question_set_id' => $this->questionSetId,
-                        'question_text' => $questionData['question_text'],
-                        'mark' => $questionData['marks'],
-                        'explanation' => $questionData['explanation'],
-                        'exam_section' => $questionData['exam_section'],
-                        'type' => 'multiple_choice',
-                        'difficulty_level' => 'medium', // Default
-                    ]);
-
-                    // Create options
-                    foreach ($questionData['options'] as $index => $optionData) {
-                        Option::create([
-                            'question_id' => $question->id,
-                            'option_text' => $optionData['text'],
-                            'is_correct' => $index === $questionData['correct_option'],
+                    DB::transaction(function () use ($questionData) {
+                        $question = Question::create([
+                            'question_set_id' => $this->questionSetId,
+                            'question_text' => $questionData['question_text'],
+                            'mark' => $questionData['marks'],
+                            'explanation' => $questionData['explanation'],
+                            'exam_section' => $questionData['exam_section'],
+                            'type' => 'MCQ',
+                            'difficulty_level' => 'medium',
                         ]);
-                    }
+
+                        foreach ($questionData['options'] as $index => $optionData) {
+                            Option::create([
+                                'question_id' => $question->id,
+                                'option_text' => $optionData['text'],
+                                'is_correct' => $index === $questionData['correct_option'],
+                            ]);
+                        }
+                    });
 
                     $imported++;
 
@@ -409,8 +422,6 @@ class QuestionSetBulkImport extends Component
                     $errors[] = "Line {$questionData['line']}: ".$e->getMessage();
                 }
             }
-
-            DB::commit();
 
             $this->importResults = [
                 'imported' => $imported,
@@ -421,10 +432,12 @@ class QuestionSetBulkImport extends Component
             session()->flash('success', "Import completed! {$imported} questions imported successfully".($failed > 0 ? ", {$failed} failed" : ''));
 
             // Reset form
-            $this->resetForm();
+            $this->file = null;
+            $this->previewData = [];
+            $this->showPreview = false;
+            $this->questionsCount = $this->questionSet->questions()->count();
 
         } catch (\Exception $e) {
-            DB::rollBack();
             Log::error('Question import error: '.$e->getMessage());
             session()->flash('error', 'Import failed: '.$e->getMessage());
         } finally {

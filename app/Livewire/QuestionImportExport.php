@@ -5,7 +5,9 @@ namespace App\Livewire;
 use App\Models\Option;
 use App\Models\Question;
 use App\Models\QuestionSet;
+use App\Services\Exams\QuestionBankQuality;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 
@@ -54,6 +56,27 @@ class QuestionImportExport extends Component
             array_shift($data);
         }
 
+        $preview = [];
+        foreach ($data as $index => $row) {
+            if (count($row) < 6) {
+                continue;
+            }
+            $optionNumber = (int) ($row[5] ?? 0);
+            $preview[] = [
+                'line' => $index + 1,
+                'question_text' => trim((string) ($row[0] ?? '')),
+                'options' => array_map(fn ($value) => ['text' => (string) $value], array_slice($row, 1, 4)),
+                'correct_option' => $optionNumber - 1,
+            ];
+        }
+        $issues = QuestionBankQuality::importIssues((int) $this->question_set_id, $preview);
+        if ($issues) {
+            $this->import_results = ['success' => 0, 'errors' => count($issues), 'details' => $issues];
+            $this->show_import_results = true;
+            session()->flash('error', 'Duplicate questions were detected. No questions were imported.');
+            return;
+        }
+
         $importResults = [
             'success' => 0,
             'errors' => 0,
@@ -62,7 +85,7 @@ class QuestionImportExport extends Component
 
         foreach ($data as $index => $row) {
             try {
-                $this->importQuestionRow($row, $index + 1, $importResults);
+                DB::transaction(fn () => $this->importQuestionRow($row, $index + 1, $importResults));
             } catch (\Exception $e) {
                 $importResults['errors']++;
                 $importResults['details'][] = 'Row '.($index + 1).': '.$e->getMessage();
