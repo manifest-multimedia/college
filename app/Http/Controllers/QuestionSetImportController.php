@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Option;
 use App\Models\Question;
 use App\Models\QuestionSet;
+use App\Services\Exams\QuestionBankQuality;
 use App\Services\Exams\DocxQuestionTextExtractor;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -158,10 +159,12 @@ class QuestionSetImportController extends Controller
                 default => $this->previewAikenFile($file, false),
             };
 
+            $qualityErrors = QuestionBankQuality::importIssues((int) $questionSetId, $previewData['questions']);
+
             return response()->json([
                 'success' => true,
                 'preview' => $previewData['questions'],
-                'errors' => $previewData['errors'],
+                'errors' => array_merge($previewData['errors'], $qualityErrors),
                 'total' => count($previewData['questions']),
             ]);
 
@@ -198,8 +201,6 @@ class QuestionSetImportController extends Controller
         $this->ensureFileMatchesFormat($file, $format);
 
         try {
-            DB::beginTransaction();
-
             $columnMapping = $request->input('column_mapping') ? json_decode($request->input('column_mapping'), true) : null;
 
             $result = match ($format) {
@@ -208,7 +209,14 @@ class QuestionSetImportController extends Controller
                 default => $this->importAikenFile($file, $questionSetId),
             };
 
-            DB::commit();
+            if ($result['imported'] === 0 && $result['failed'] > 0) {
+                return response()->json([
+                    'success' => false,
+                    'imported' => 0,
+                    'failed' => $result['failed'],
+                    'errors' => $result['errors'],
+                ], 422);
+            }
 
             return response()->json([
                 'success' => true,
@@ -218,7 +226,6 @@ class QuestionSetImportController extends Controller
             ]);
 
         } catch (\Exception $e) {
-            DB::rollBack();
             Log::error('Question import error: '.$e->getMessage());
 
             return response()->json(['error' => 'Import failed: '.$e->getMessage()], 500);
@@ -581,30 +588,38 @@ class QuestionSetImportController extends Controller
      */
     private function processImportData($questions, $questionSetId, $existingErrors = [])
     {
+        $qualityErrors = QuestionBankQuality::importIssues((int) $questionSetId, $questions);
+        if ($qualityErrors || $existingErrors) {
+            $errors = array_merge($existingErrors, $qualityErrors);
+            return ['imported' => 0, 'failed' => count($errors), 'errors' => $errors];
+        }
+
         $imported = 0;
         $failed = 0;
         $errors = $existingErrors;
 
         foreach ($questions as $questionData) {
             try {
-                $question = Question::create([
-                    'exam_id' => null, // For question set questions
-                    'question_set_id' => $questionSetId,
-                    'question_text' => $questionData['question_text'],
-                    'mark' => $questionData['marks'],
-                    'explanation' => $questionData['explanation'],
-                    'exam_section' => $questionData['exam_section'],
-                    'type' => 'MCQ', // Changed from 'multiple_choice' to 'MCQ'
-                    'difficulty_level' => 'medium',
-                ]);
-
-                foreach ($questionData['options'] as $index => $optionData) {
-                    Option::create([
-                        'question_id' => $question->id,
-                        'option_text' => $optionData['text'],
-                        'is_correct' => $index === $questionData['correct_option'],
+                DB::transaction(function () use ($questionData, $questionSetId) {
+                    $question = Question::create([
+                        'exam_id' => null,
+                        'question_set_id' => $questionSetId,
+                        'question_text' => $questionData['question_text'],
+                        'mark' => $questionData['marks'],
+                        'explanation' => $questionData['explanation'],
+                        'exam_section' => $questionData['exam_section'],
+                        'type' => 'MCQ',
+                        'difficulty_level' => 'medium',
                     ]);
-                }
+
+                    foreach ($questionData['options'] as $index => $optionData) {
+                        Option::create([
+                            'question_id' => $question->id,
+                            'option_text' => $optionData['text'],
+                            'is_correct' => $index === $questionData['correct_option'],
+                        ]);
+                    }
+                });
 
                 $imported++;
 

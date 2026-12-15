@@ -9,6 +9,7 @@ class Question extends Model
     protected static function booted(): void
     {
         static::saving(fn (Question $question) => \App\Services\Exams\QuestionBankProtection::assertQuestionMutable($question));
+        static::saving(fn (Question $question) => \App\Services\Exams\QuestionBankQuality::assertUnique($question));
         static::deleting(fn (Question $question) => \App\Services\Exams\QuestionBankProtection::assertQuestionMutable($question));
     }
 

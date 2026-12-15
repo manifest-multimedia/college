@@ -6,6 +6,7 @@ use App\Models\Option;
 use App\Models\Question;
 use App\Models\QuestionAttachment;
 use App\Models\QuestionSet;
+use App\Services\Exams\QuestionBankQuality;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -72,6 +73,9 @@ class QuestionSetQuestionForm extends Component
 
     public $hasResponses = false;    // Flag to check if question has been answered
 
+    #[Locked]
+    public $duplicateGroups = [];
+
     protected $rules = [
         'questionText' => 'required|string|min:5',
         'questionType' => 'required|in:multiple_choice,true_false,short_answer',
@@ -115,6 +119,7 @@ class QuestionSetQuestionForm extends Component
 
             // Pre-calculate questions count to avoid dynamic queries in view
             $this->questionsCount = $this->questionSet->questions()->count();
+            $this->duplicateGroups = QuestionBankQuality::duplicateGroups((int) $this->questionSetId);
 
             if ($questionId) {
                 $this->questionId = $questionId;
