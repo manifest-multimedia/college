@@ -320,6 +320,33 @@ class AuthorizationIntegrityTest extends TestCase
         } finally { DB::rollBack(); }
     }
 
+    public function test_verified_identity_binding_preserves_access_and_rejects_conflicts(): void
+    {
+        DB::beginTransaction();
+        try {
+            $first = User::factory()->create();
+            $second = User::factory()->create();
+            $role = Role::firstOrCreate(['name'=>'Staff','guard_name'=>'web']);
+            $first->assignRole($role);
+            $password = $first->password;
+            $service = app(\App\Services\Authorization\AuthCentralIdentity::class);
+            $service->bindVerified($first->id, 987654321);
+            $service->bindVerified($first->id, 987654321);
+            $this->assertSame($first->id, $service->resolve(987654321)->id);
+            $this->assertTrue($first->fresh()->hasRole($role));
+            $this->assertSame($password, $first->fresh()->password);
+            foreach ([[$first->id,987654322],[$second->id,987654321],[$second->id,0]] as [$local,$external]) {
+                try { $service->bindVerified($local,$external); $this->fail('Conflicting binding accepted'); }
+                catch (\DomainException) { $this->addToAssertionCount(1); }
+            }
+            $this->assertNull($second->fresh()->authcentral_user_id);
+            $this->assertNull($service->resolve(987654322));
+            $first->syncRoles([]);
+            $service->bindVerified($first->id, 987654321);
+            $this->assertTrue($first->fresh()->roles->isEmpty());
+        } finally { DB::rollBack(); }
+    }
+
     public function test_http_sso_callback_preserves_revocation_and_rejects_external_redirect(): void
     {
         DB::beginTransaction();
