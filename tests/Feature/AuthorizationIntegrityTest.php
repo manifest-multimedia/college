@@ -226,4 +226,29 @@ class AuthorizationIntegrityTest extends TestCase
             $this->post(route('settings.role-reconciliation.recover',$other->id),$data)->assertStatus(409);
         } finally { DB::rollBack(); }
     }
+    public function test_bulk_recovery_revalidates_preview_and_is_atomic(): void
+    {
+        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
+        DB::beginTransaction();
+        try {
+            $admin = User::factory()->create();
+            $admin->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            Role::firstOrCreate(['name'=>'Student','guard_name'=>'web']);
+            $users = User::factory()->count(2)->create();
+            foreach ($users as $i=>$user) $students[] = \App\Models\Student::withoutEvents(fn () => \App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Batch','student_id'=>'SYNTH/BATCH/'.$i,'user_id'=>$user->id,'status'=>'active']));
+            $this->actingAs($admin)->post(route('settings.role-reconciliation.preview'),['users'=>$users->modelKeys()])->assertOk();
+            $token = session('role_recovery_preview.token');
+            $data = ['token'=>$token,'confirm'=>'1','reason'=>'Verified synthetic batch entitlement'];
+            $students[1]->updateQuietly(['status'=>'inactive']);
+            $this->post(route('settings.role-reconciliation.approve'),$data)->assertStatus(409);
+            foreach ($users as $user) $this->assertTrue($user->fresh()->roles->isEmpty());
+            $students[1]->updateQuietly(['status'=>'active']);
+            $this->post(route('settings.role-reconciliation.preview'),['users'=>$users->modelKeys()])->assertOk();
+            $data['token'] = session('role_recovery_preview.token');
+            $this->post(route('settings.role-reconciliation.approve'),$data)->assertRedirect();
+            foreach ($users as $user) $this->assertTrue($user->fresh()->hasRole('Student'));
+            $this->assertSame(2, DB::table('authorization_change_logs')->whereIn('user_id',$users->modelKeys())->where('reason',$data['reason'])->count());
+            $this->post(route('settings.role-reconciliation.approve'),$data)->assertStatus(409);
+        } finally { DB::rollBack(); }
+    }
 }

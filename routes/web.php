@@ -27,6 +27,9 @@ Route::get('/settings/role-reconciliation', \App\Http\Controllers\RoleReconcilia
 
 Route::post('/settings/role-reconciliation/{user}/recover', [\App\Http\Controllers\RoleReconciliationController::class, 'recover'])->middleware(['auth:sanctum','role:System'])->name('settings.role-reconciliation.recover');
 
+Route::post('/settings/role-reconciliation/preview', [\App\Http\Controllers\RoleReconciliationController::class, 'preview'])->middleware(['auth:sanctum','role:System'])->name('settings.role-reconciliation.preview');
+Route::post('/settings/role-reconciliation/approve', [\App\Http\Controllers\RoleReconciliationController::class, 'approve'])->middleware(['auth:sanctum','role:System'])->name('settings.role-reconciliation.approve');
+
 // Lecturer-safe academic answer review; does not expose Exam Audit or device logs.
 Route::middleware(['auth:sanctum', 'role:System|Super Admin|Administrator|Academic Officer|Lecturer'])->group(function () {
     Route::get('/exams/answer-review', [\App\Http\Controllers\Exams\StudentAnswerReviewController::class, 'index'])->name('exams.answer-review.index');
