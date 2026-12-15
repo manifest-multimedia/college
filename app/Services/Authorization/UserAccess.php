@@ -13,7 +13,7 @@ class UserAccess
         DB::transaction(function () use ($user, $roles, $permissions, $actorId, $reason) {
             $locked = User::query()->lockForUpdate()->findOrFail($user->id);
             $before = $this->snapshot($locked);
-            $roleModels = Role::where('guard_name', 'web')->whereIn('id', $roles)->get();
+            $roleModels = Role::where('guard_name', 'web')->whereIn('id', $roles)->orderBy('id')->lockForUpdate()->get();
             $permissionModels = Permission::where('guard_name', 'web')->whereIn('id', $permissions)->get();
             if ($roleModels->count() !== count(array_unique($roles)) || $permissionModels->count() !== count(array_unique($permissions))) {
                 throw new \DomainException('Invalid role or permission selection.');

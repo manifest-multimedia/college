@@ -56,6 +56,7 @@ class UserManagement extends Component
     public $resetSummary = null;
 
     // Form properties for add/edit user
+    #[Locked]
     public $userId = null;
 
     public $name;
@@ -74,6 +75,7 @@ class UserManagement extends Component
 
     public $isOpen = false;
 
+    #[Locked]
     public $editMode = false;
 
     protected $listeners = [
@@ -132,6 +134,7 @@ class UserManagement extends Component
 
     public function openModal($mode = 'add')
     {
+        $this->accessSnapshot = null;
         $this->resetValidation();
         $this->reset(['name', 'email', 'phone', 'password', 'passwordConfirmation', 'selectedRoles', 'selectedPermissions']);
 
@@ -142,6 +145,7 @@ class UserManagement extends Component
 
     public function closeModal()
     {
+        $this->accessSnapshot = null;
         $this->isOpen = false;
         $this->reset(['userId', 'name', 'email', 'phone', 'password', 'passwordConfirmation', 'selectedRoles', 'selectedPermissions', 'editMode']);
 
@@ -258,21 +262,14 @@ class UserManagement extends Component
     {
         abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
         try {
-            $user = User::findOrFail($this->userId);
-
-            if ($user->hasRole('System') && ! auth()->user()->hasRole('System')) {
-                session()->flash('error', 'System accounts are protected.');
-                return;
-            }
-
-            // Check if attempting to delete self
-            if ($user->id === auth()->id()) {
-                session()->flash('error', 'You cannot delete your own account.');
-
-                return;
-            }
-
-            $user->delete();
+            \Illuminate\Support\Facades\DB::transaction(function () {
+                $user = User::query()->lockForUpdate()->findOrFail($this->userId);
+                if ($user->id === auth()->id() || ($user->hasRole('System') && ! auth()->user()->hasRole('System'))) {
+                    throw new \DomainException('Protected account.');
+                }
+                app(\App\Services\Authorization\UserAccess::class)->update($user, [], [], auth()->id(), 'Account deletion');
+                $user->delete();
+            });
             session()->flash('success', 'User deleted successfully.');
         } catch (\Exception $e) {
             Log::error('Error deleting user: '.$e->getMessage());

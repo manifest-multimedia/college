@@ -251,4 +251,27 @@ class AuthorizationIntegrityTest extends TestCase
             $this->post(route('settings.role-reconciliation.approve'),$data)->assertStatus(409);
         } finally { DB::rollBack(); }
     }
+    public function test_protected_system_accounts_and_role_deletion(): void
+    {
+        DB::beginTransaction();
+        try {
+            $system = Role::firstOrCreate(['name'=>'System','guard_name'=>'web']);
+            $admin = User::factory()->create();
+            $admin->assignRole(Role::firstOrCreate(['name'=>'Administrator','guard_name'=>'web']));
+            $target = User::factory()->create();
+            $target->assignRole($system);
+            $this->actingAs($admin);
+            \Livewire\Livewire::test(\App\Livewire\Settings\UserManagement::class)
+                ->call('confirmDelete',$target->id)->call('deleteUser');
+            $this->assertTrue($target->fresh()->hasRole('System'));
+            \Livewire\Livewire::test(\App\Livewire\Settings\RoleManagement::class)
+                ->call('confirmDelete',$system->id)->call('deleteRole');
+            $this->assertNotNull($system->fresh());
+            $custom = Role::create(['name'=>'Synthetic deletion','guard_name'=>'web']);
+            \Livewire\Livewire::test(\App\Livewire\Settings\RoleManagement::class)
+                ->call('confirmDelete',$custom->id)->call('deleteRole');
+            $this->assertNull($custom->fresh());
+            $this->assertDatabaseHas('role_permission_change_logs',['role_id'=>$custom->id,'actor_id'=>$admin->id]);
+        } finally { DB::rollBack(); }
+    }
 }

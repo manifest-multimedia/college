@@ -22,6 +22,7 @@ class RoleManagement extends Component
     public $sortDirection = 'asc';
 
     // Form properties for add/edit role
+    #[Locked]
     public $roleId = null;
 
     public $name;
@@ -32,8 +33,10 @@ class RoleManagement extends Component
 
     public $isOpen = false;
 
+    #[Locked]
     public $editMode = false;
 
+    #[Locked]
     public $viewMode = false;
 
     protected $listeners = [
@@ -71,6 +74,7 @@ class RoleManagement extends Component
 
     public function openModal($mode = 'add')
     {
+        $this->accessSnapshot = null;
         $this->resetValidation();
         $this->reset(['name', 'description', 'selectedPermissions']);
 
@@ -84,6 +88,7 @@ class RoleManagement extends Component
 
     public function closeModal()
     {
+        $this->accessSnapshot = null;
         $this->isOpen = false;
         $this->reset(['roleId', 'name', 'description', 'selectedPermissions', 'editMode', 'viewMode']);
 
@@ -287,23 +292,15 @@ class RoleManagement extends Component
     {
         abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
         try {
-            $role = Role::findOrFail($this->roleId);
-
-            // Prevent deletion of system roles
-            if (in_array($role->name, ['Super Admin', 'Administrator', 'Student', 'Lecturer', 'System'])) {
-                session()->flash('error', 'System roles cannot be deleted.');
-
-                return;
-            }
-
-            // Check if role has users
-            if ($role->users()->count() > 0) {
-                session()->flash('error', 'Role cannot be deleted because it is assigned to users.');
-
-                return;
-            }
-
-            $role->delete();
+            \Illuminate\Support\Facades\DB::transaction(function () {
+                $role = Role::query()->lockForUpdate()->findOrFail($this->roleId);
+                if (in_array($role->name, ['Super Admin', 'Administrator', 'Student', 'Lecturer', 'System']) || $role->users()->lockForUpdate()->exists()) {
+                    throw new \DomainException('Protected or assigned role.');
+                }
+                $before = ['name'=>$role->name, 'permissions'=>$role->permissions()->orderBy('name')->pluck('name')->all()];
+                \Illuminate\Support\Facades\DB::table('role_permission_change_logs')->insert(['actor_id'=>auth()->id(),'role_id'=>$role->id,'before'=>json_encode($before, JSON_THROW_ON_ERROR),'after'=>json_encode(['deleted'=>true], JSON_THROW_ON_ERROR),'created_at'=>now()]);
+                $role->delete();
+            });
             session()->flash('success', 'Role deleted successfully.');
         } catch (\Exception $e) {
             Log::error('Error deleting role: '.$e->getMessage());
