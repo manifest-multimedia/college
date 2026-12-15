@@ -77,6 +77,11 @@ class User extends Authenticatable
         return $this->hasOne(Student::class, 'email', 'email');
     }
 
+    public function linkedStudents()
+    {
+        return $this->hasMany(Student::class, 'user_id');
+    }
+
     public function examSessions()
     {
         return $this->hasMany(ExamSession::class, 'id');

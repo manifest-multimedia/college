@@ -8,9 +8,9 @@ use Spatie\Permission\Models\Permission;
 
 class UserAccess
 {
-    public function update(User $user, array $roles, array $permissions, ?int $actorId): void
+    public function update(User $user, array $roles, array $permissions, ?int $actorId, ?string $reason = null): void
     {
-        DB::transaction(function () use ($user, $roles, $permissions, $actorId) {
+        DB::transaction(function () use ($user, $roles, $permissions, $actorId, $reason) {
             $locked = User::query()->lockForUpdate()->findOrFail($user->id);
             $before = $this->snapshot($locked);
             $roleModels = Role::where('guard_name', 'web')->whereIn('id', $roles)->get();
@@ -22,7 +22,7 @@ class UserAccess
             $locked->syncPermissions($permissionModels);
             $after = $this->snapshot($locked);
             if ($before !== $after) {
-                DB::table('authorization_change_logs')->insert(['actor_id'=>$actorId,'user_id'=>$locked->id,'before'=>json_encode($before, JSON_THROW_ON_ERROR),'after'=>json_encode($after, JSON_THROW_ON_ERROR),'created_at'=>now()]);
+                DB::table('authorization_change_logs')->insert(['actor_id'=>$actorId,'user_id'=>$locked->id,'before'=>json_encode($before, JSON_THROW_ON_ERROR),'after'=>json_encode($after, JSON_THROW_ON_ERROR),'created_at'=>now(),'reason'=>$reason]);
             }
         });
         $user->unsetRelation('roles')->unsetRelation('permissions');

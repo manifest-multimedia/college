@@ -13,7 +13,7 @@
             <div class="table-responsive"><table class="table table-row-bordered align-middle">
                 <thead><tr class="fw-bold"><th>Recorded at</th><th>Actor</th><th>Target</th><th>Previous access</th><th>New access</th></tr></thead>
                 <tbody>@forelse($events as $event)
-                    <tr><td>{{ $event->created_at }}</td><td>{{ $event->actor_name ?? ($event->actor_id ? 'Unavailable user' : 'No actor recorded') }} @if($event->actor_id)<div class="text-muted">#{{ $event->actor_id }}</div>@endif</td><td><span class="badge badge-light">{{ ucfirst($event->type) }}</span><div>{{ $event->target_name ?? 'Unavailable target' }} #{{ $event->target_id }}</div></td>
+                    <tr><td>{{ $event->created_at }} @if($event->reason)<div class="text-muted">{{ $event->reason }}</div>@endif</td><td>{{ $event->actor_name ?? ($event->actor_id ? 'Unavailable user' : 'No actor recorded') }} @if($event->actor_id)<div class="text-muted">#{{ $event->actor_id }}</div>@endif</td><td><span class="badge badge-light">{{ ucfirst($event->type) }}</span><div>{{ $event->target_name ?? 'Unavailable target' }} #{{ $event->target_id }}</div></td>
                     @foreach(['before','after'] as $side)
                         <td>@forelse(json_decode($event->$side, true) ?? [] as $key => $value)<div class="fw-semibold">{{ ucfirst($key) }}</div><div class="text-break mb-2">{{ is_array($value) ? (implode(', ', $value) ?: 'None') : $value }}</div>@empty<span class="text-muted">No recorded values</span>@endforelse</td>
                     @endforeach
