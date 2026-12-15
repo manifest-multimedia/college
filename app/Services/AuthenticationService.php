@@ -211,7 +211,7 @@ class AuthenticationService
         // payload must never replace roles assigned by College administrators.
         // A first-time SSO user without a College360 role receives a local
         // default role; the AuthCentral role payload is intentionally ignored.
-        if (! $user->roles()->exists()) {
+        if ($user->wasRecentlyCreated) {
             $defaultRole = $user->student()->exists()
                 ? ($this->getRoleConfig()['student_default'] ?? 'Student')
                 : ($this->getRoleConfig()['staff_default'] ?? 'Staff');
@@ -324,39 +324,22 @@ class AuthenticationService
      */
     public function syncUserRoles(User $user, array $roles, ?string $authMethod = null): void
     {
-        $authMethod = $authMethod ?? $this->getAuthMethod();
-
-        // Remove existing roles
-        $user->syncRoles([]);
-
-        // Assign new roles
-        $assignedRoles = [];
-        foreach ($roles as $roleName) {
-            $role = Role::where('name', $roleName)->first();
-            if ($role) {
-                $user->assignRole($role);
-                $assignedRoles[] = $roleName;
-                Log::info("User {$user->email} assigned role: {$roleName} (method: {$authMethod})");
-            } else {
-                Log::warning("Role {$roleName} not found in system for user {$user->email} (method: {$authMethod})");
-            }
+        // Provision only newly created accounts; never repair existing access on login.
+        if (! $user->wasRecentlyCreated) {
+            return;
         }
-
-        // If no roles were assigned, assign a default role
-        if (empty($assignedRoles)) {
-            $roleConfig = $this->getRoleConfig();
-            $defaultRole = $authMethod === 'regular'
-                ? ($roleConfig['staff_default'] ?? $this->getRegularConfig()['default_role'] ?? 'Staff')
-                : ($roleConfig['authcentral_fallback'] ?? 'Staff');
-
-            $role = Role::where('name', $defaultRole)->first();
-            if ($role) {
-                $user->assignRole($role);
-                Log::warning("No valid roles found for user {$user->email}. Assigned default role: {$defaultRole} (method: {$authMethod})");
-            } else {
-                Log::error("Default role {$defaultRole} not found in system for user {$user->email} (method: {$authMethod})");
+        \Illuminate\Support\Facades\DB::transaction(function () use ($user, $roles) {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+            if ($locked->roles()->exists()) {
+                return;
             }
-        }
+            $valid = Role::where('guard_name', 'web')->whereIn('name', $roles)->get();
+            if ($valid->count() !== count(array_unique($roles))) {
+                throw new \DomainException('Configured provisioning role is unavailable.');
+            }
+            app(\App\Services\Authorization\UserAccess::class)->update($locked, $valid->modelKeys(), $locked->permissions()->pluck('permissions.id')->all(), null);
+        });
+        $user->unsetRelation('roles');
     }
 
     /**

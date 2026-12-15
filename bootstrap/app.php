@@ -3,7 +3,6 @@
 use App\Http\Middleware\CheckElectionIpBlacklist;
 use App\Http\Middleware\EnsureStudentIsActive;
 use App\Http\Middleware\OfflineApiAuth;
-use App\Http\Middleware\SyncUserRoles;
 use App\Providers\CommunicationServiceProvider;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -24,7 +23,6 @@ return Application::configure(basePath: dirname(__DIR__))
     ])
     ->withMiddleware(function (Middleware $middleware) {
         $middleware->web(append: [
-            SyncUserRoles::class,
             \App\Http\Middleware\EnsurePasswordIsChanged::class,
         ]);
 

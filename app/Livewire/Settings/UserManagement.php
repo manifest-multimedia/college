@@ -195,6 +195,7 @@ class UserManagement extends Component
 
     public function saveUser()
     {
+        abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
         $this->validate();
 
         try {
@@ -211,74 +212,25 @@ class UserManagement extends Component
                 }
             }
 
-            if ($this->editMode) {
-                $user = User::findOrFail($this->userId);
-
+            $user = \Illuminate\Support\Facades\DB::transaction(function () {
+                $user = $this->editMode ? User::query()->lockForUpdate()->findOrFail($this->userId) : new User;
                 $user->name = $this->name;
                 $user->email = $this->email;
                 $user->phone = $this->phone;
-
                 if ($this->password) {
                     $user->password = Hash::make($this->password);
                 }
-
                 $user->save();
-
-                // Use the Role class to ensure we're assigning by ID correctly
-                $roles = Role::whereIn('id', $this->selectedRoles)->get();
-                $user->syncRoles($roles);
-
-                // College360 owns authorization. Mirror the current role set
-                // outward to AuthCentral; never import roles from it. When an
-                // administrator also changes a password, synchronize that
-                // credential in the same outbound operation.
-                $authCentral = app(AuthCentralSyncBridgeService::class);
-                if ($this->password) {
-                    $authCentral->syncCollegeUser($user, $this->password);
-                } else {
-                    $authCentral->syncRoleAssignments($user);
-                }
-
-                // Sync direct permissions - only get valid permission objects
-                $permissions = Permission::whereIn('id', $this->selectedPermissions)->get();
-                $user->syncPermissions($permissions);
-
-                // Log successful update using proper Laravel 12 logging
-                \Illuminate\Support\Facades\Log::info('User updated successfully', [
-                    'user_id' => $user->id,
-                    'name' => $user->name,
-                ]);
-
-                session()->flash('success', 'User updated successfully.');
+                app(\App\Services\Authorization\UserAccess::class)->update($user, $this->selectedRoles, $this->selectedPermissions ?? [], auth()->id());
+                return $user;
+            });
+            // Remote projection must not interrupt the local authorization transaction.
+            $bridge = app(AuthCentralSyncBridgeService::class);
+            $result = $this->password ? $bridge->syncCollegeUser($user, $this->password) : $bridge->syncRoleAssignments($user);
+            if (! ($result['success'] ?? false) && ($result['action'] ?? '') !== 'skipped') {
+                session()->flash('error', 'Local access saved; AuthCentral synchronization failed.');
             } else {
-                $user = User::create([
-                    'name' => $this->name,
-                    'email' => $this->email,
-                    'phone' => $this->phone,
-                    'password' => Hash::make($this->password),
-                ]);
-
-                // Use the Role class to ensure we're assigning by ID correctly
-                $roles = Role::whereIn('id', $this->selectedRoles)->get();
-                $user->syncRoles($roles);
-
-                // Provision the new account and its College360-owned role set
-                // in AuthCentral when the integration is available.
-                app(AuthCentralSyncBridgeService::class)->syncCollegeUser($user, $this->password);
-
-                // Sync direct permissions - only get valid permission objects
-                if (! empty($this->selectedPermissions)) {
-                    $permissions = Permission::whereIn('id', $this->selectedPermissions)->get();
-                    $user->syncPermissions($permissions);
-                }
-
-                // Log successful creation using proper Laravel 12 logging
-                \Illuminate\Support\Facades\Log::info('User created successfully', [
-                    'user_id' => $user->id,
-                    'name' => $user->name,
-                ]);
-
-                session()->flash('success', 'User added successfully.');
+                session()->flash('success', 'User saved successfully.');
             }
 
             $this->closeModal();

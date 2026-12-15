@@ -61,12 +61,6 @@ class RegularAuthController extends Controller
                 'ip' => $request->ip(),
             ]);
 
-            // Ensure user has proper roles
-            if ($user->roles->isEmpty()) {
-                $defaultRole = $this->authService->getRegularConfig()['default_role'] ?? 'Staff';
-                $this->authService->syncUserRoles($user, [$defaultRole], 'regular');
-            }
-
             // Redirect to intended destination or dashboard
             return redirect()->intended(route('dashboard'));
         }

@@ -257,25 +257,21 @@ class AuthCentralSyncBridgeService
                 return ['success' => false, 'action' => 'skipped', 'message' => 'User has not been provisioned in AuthCentral.'];
             }
 
-            $collegeRoleNames = $user->getRoleNames()->values()->all();
-            $remoteRoles = DB::connection('authcentral')->table('roles')
-                ->whereIn('name', $collegeRoleNames)
-                ->pluck('id', 'name');
-
-            DB::connection('authcentral')->table('model_has_roles')
-                ->where('model_id', $authCentralUser->id)
-                ->where('model_type', User::class)
-                ->delete();
-
-            foreach ($remoteRoles as $roleId) {
-                DB::connection('authcentral')->table('model_has_roles')->insert([
-                    'role_id' => $roleId,
-                    'model_type' => User::class,
-                    'model_id' => $authCentralUser->id,
-                ]);
-            }
-
-            $unmappedRoles = array_values(array_diff($collegeRoleNames, $remoteRoles->keys()->all()));
+            $collegeRoleNames = $user->fresh()->getRoleNames()->values()->all();
+            $connection = DB::connection('authcentral');
+            $unmappedRoles = $connection->transaction(function () use ($connection, $authCentralUser, $collegeRoleNames) {
+                $connection->table('users')->where('id', $authCentralUser->id)->lockForUpdate()->first();
+                $remoteRoles = $connection->table('roles')->where('guard_name', 'web')->whereIn('name', $collegeRoleNames)->pluck('id', 'name');
+                $unmapped = array_values(array_diff($collegeRoleNames, $remoteRoles->keys()->all()));
+                if ($unmapped) {
+                    throw new \DomainException('Remote role mapping incomplete.');
+                }
+                $connection->table('model_has_roles')->where('model_id', $authCentralUser->id)->where('model_type', User::class)->delete();
+                foreach ($remoteRoles as $roleId) {
+                    $connection->table('model_has_roles')->insert(['role_id'=>$roleId,'model_type'=>User::class,'model_id'=>$authCentralUser->id]);
+                }
+                return $unmapped;
+            });
             Log::info("Mirrored College360 roles to AuthCentral: {$user->email}", [
                 'college_user_id' => $user->id,
                 'roles' => $collegeRoleNames,
