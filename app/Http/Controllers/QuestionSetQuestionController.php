@@ -8,6 +8,7 @@ use App\Models\QuestionSet;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 class QuestionSetQuestionController extends Controller
 {
@@ -233,6 +234,9 @@ class QuestionSetQuestionController extends Controller
                 'question_ids' => $createdQuestions,
             ]);
 
+        } catch (ValidationException $e) {
+            DB::rollBack();
+            return response()->json(['error' => 'Duplicate question detected.', 'errors' => $e->errors()], 422);
         } catch (\Exception $e) {
             DB::rollBack();
             Log::error('Question creation error', [
@@ -320,6 +324,9 @@ class QuestionSetQuestionController extends Controller
                 'message' => 'Question updated successfully!',
             ]);
 
+        } catch (ValidationException $e) {
+            DB::rollBack();
+            return response()->json(['error' => 'Duplicate question detected.', 'errors' => $e->errors()], 422);
         } catch (\Exception $e) {
             DB::rollBack();
             Log::error('Question update error: '.$e->getMessage());
