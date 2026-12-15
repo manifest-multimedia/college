@@ -274,4 +274,18 @@ class AuthorizationIntegrityTest extends TestCase
             $this->assertDatabaseHas('role_permission_change_logs',['role_id'=>$custom->id,'actor_id'=>$admin->id]);
         } finally { DB::rollBack(); }
     }
+    public function test_http_sso_callback_preserves_revocation_and_rejects_external_redirect(): void
+    {
+        DB::beginTransaction();
+        try {
+            $user = User::factory()->create();
+            $mock = new \GuzzleHttp\Handler\MockHandler([
+                new \GuzzleHttp\Psr7\Response(200, [], json_encode(['response'=>['user'=>['email'=>$user->email,'name'=>$user->name],'roles'=>['System']]])),
+            ]);
+            $this->app->instance(\GuzzleHttp\Client::class, new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create($mock)]));
+            $this->get(route('auth.callback',['token'=>'synthetic-token','redirect_uri'=>'https://external.example']))->assertRedirect(route('dashboard'));
+            $this->assertAuthenticatedAs($user);
+            $this->assertTrue($user->fresh()->roles->isEmpty());
+        } finally { DB::rollBack(); }
+    }
 }

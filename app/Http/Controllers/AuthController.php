@@ -5,7 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\User;
 use App\Services\AuthenticationService;
 use GuzzleHttp\Client;
-use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
@@ -20,7 +20,7 @@ class AuthController extends Controller
         $this->authService = $authService;
     }
 
-    public function handleCallback(Request $request)
+    public function handleCallback(Request $request, Client $client)
     {
         // Log AuthCentral callback attempt for monitoring
         Log::info('AuthCentral callback received', [
@@ -34,7 +34,7 @@ class AuthController extends Controller
         // Get the token from AuthCentral
         $token = $request->get('token');
 
-        if (! $token) {
+        if (! is_string($token) || $token === '') {
             Log::error('AuthCentral callback received without token');
 
             return redirect()->route('login')
@@ -42,11 +42,14 @@ class AuthController extends Controller
         }
 
         // Initialize Guzzle client
-        $client = new Client;
+
 
         try {
             // Send the request to AuthCentral with the Bearer token
             $response = $client->request('GET', $this->authService->getAuthCentralApiUrl(), [
+                'connect_timeout' => 5,
+                'timeout' => 10,
+                'allow_redirects' => false,
                 'headers' => [
                     'Accept' => 'application/json',
                     'Content-Type' => 'application/json',
@@ -111,7 +114,12 @@ class AuthController extends Controller
                     ]);
 
                     // Redirect to the intended page or dashboard if no redirect URI is provided
-                    return redirect($request->input('redirect_uri') ?? route('dashboard'));
+                    $request->session()->regenerate();
+                    $destination = $request->input('redirect_uri');
+                    if (! is_string($destination) || ! preg_match('~^/(?![/\\\\])[^\\x00-\\x20\\x7f\\\\]*$~D', $destination)) {
+                        $destination = route('dashboard');
+                    }
+                    return redirect($destination);
                 } else {
                     Log::error('Required user fields missing in AuthCentral response');
 
@@ -120,10 +128,10 @@ class AuthController extends Controller
             } else {
                 return redirect()->route('login')->withErrors(['login' => 'Authentication server error.']);
             }
-        } catch (RequestException $e) {
+        } catch (GuzzleException $e) {
             // Log failure with status code and error details
             Log::error('Failed to authenticate with AuthCentral:', [
-                'status' => $e->getResponse() ? $e->getResponse()->getStatusCode() : 'N/A',
+                'status' => $e instanceof \GuzzleHttp\Exception\RequestException ? $e->getResponse()?->getStatusCode() : null,
                 'exception' => get_class($e),
             ]);
 
