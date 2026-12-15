@@ -14,8 +14,18 @@ class AuthorizationIntegrityTest extends TestCase
         $app->make(\Illuminate\Contracts\Console\Kernel::class)->bootstrap();
         return $app;
     }
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // Fail closed: these tests create and modify accounts; never use a live DB.
+        if (! app()->environment('testing')
+            || DB::getDefaultConnection() !== 'mysql'
+            || ! preg_match('/^college_(?:test(?:_[a-z0-9_]+)?|acceptance_[a-z0-9_]+|authorization_ci(?:_[a-z0-9_]+)?)$/', DB::connection()->getDatabaseName())) {
+            throw new \RuntimeException('Authorization integrity tests require an isolated college test database.');
+        }
+    }
+
     public function test_existing_roles_and_revocations_survive_sso_and_audited_updates(): void {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             Role::firstOrCreate(['name'=>'Staff','guard_name'=>'web']);
@@ -41,7 +51,6 @@ class AuthorizationIntegrityTest extends TestCase
     }
     public function test_regular_login_does_not_restore_revoked_access(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $user = User::factory()->create(['email'=>'synthetic-regular-role@example.test','password'=>\Illuminate\Support\Facades\Hash::make('Synthetic-test-password')]);
@@ -53,7 +62,6 @@ class AuthorizationIntegrityTest extends TestCase
     }
     public function test_unavailable_authcentral_preserves_local_access(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $role = Role::firstOrCreate(['name'=>'Synthetic access','guard_name'=>'web']);
@@ -67,7 +75,6 @@ class AuthorizationIntegrityTest extends TestCase
 
     public function test_role_editor_audits_changes_and_rolls_back_invalid_permissions(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $admin = User::factory()->create(['email'=>'synthetic-role-editor@example.test']);
@@ -87,7 +94,6 @@ class AuthorizationIntegrityTest extends TestCase
 
     public function test_user_editor_updates_access_and_records_actor(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $admin = User::factory()->create(['email'=>'synthetic-user-editor@example.test']);
@@ -108,7 +114,6 @@ class AuthorizationIntegrityTest extends TestCase
 
     public function test_stale_user_and_role_editors_preserve_newer_access(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $admin = User::factory()->create();
@@ -133,7 +138,6 @@ class AuthorizationIntegrityTest extends TestCase
     }
     public function test_audit_dashboard_is_restricted_and_filters_recorded_changes(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $admin = User::factory()->create();
@@ -148,7 +152,6 @@ class AuthorizationIntegrityTest extends TestCase
     }
     public function test_authcentral_database_projection_preserves_local_authority(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         config(['authentication.method'=>'authcentral', 'database.connections.authcentral'=>['driver'=>'sqlite','database'=>':memory:','prefix'=>'']]);
         DB::purge('authcentral');
         $remote = DB::connection('authcentral');
@@ -183,7 +186,6 @@ class AuthorizationIntegrityTest extends TestCase
     }
     public function test_role_reconciliation_is_read_only_and_system_restricted(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $admin = User::factory()->create();
@@ -197,7 +199,6 @@ class AuthorizationIntegrityTest extends TestCase
     }
     public function test_student_recovery_requires_approval_and_preserves_access_history(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $admin = User::factory()->create();
@@ -228,7 +229,6 @@ class AuthorizationIntegrityTest extends TestCase
     }
     public function test_bulk_recovery_revalidates_preview_and_is_atomic(): void
     {
-        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
         DB::beginTransaction();
         try {
             $admin = User::factory()->create();

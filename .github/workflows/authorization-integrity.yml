@@ -1,0 +1,84 @@
+name: Authorization integrity acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'app/Services/Authorization/**'
+      - 'app/Services/AuthCentralSyncBridgeService.php'
+      - 'app/Services/AuthenticationService.php'
+      - 'app/Http/Controllers/RoleReconciliationController.php'
+      - 'app/Http/Controllers/AuthorizationAuditController.php'
+      - 'app/Livewire/Settings/**'
+      - 'app/Models/User.php'
+      - 'routes/web.php'
+      - 'tests/Feature/Authorization*Test.php'
+      - 'tests/Support/authorization-*'
+      - 'database/migrations/2026_12_15_0800*'
+      - '.github/workflows/authorization-integrity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  authorization:
+    name: Authorization and concurrent recovery (isolated MySQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: authorization_ci_only
+          MYSQL_DATABASE: college_authorization_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pauthorization_ci_only"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      APP_ENV: testing
+      APP_DEBUG: 'true'
+      APP_URL: http://localhost
+      AUTH_METHOD: regular
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: '3306'
+      DB_DATABASE: college_authorization_ci
+      DB_USERNAME: root
+      DB_PASSWORD: authorization_ci_only
+      AUTHCENTRAL_DB_HOST: 127.0.0.1
+      AUTHCENTRAL_DB_PORT: '1'
+      AUTHCENTRAL_DB_DATABASE: disabled
+      CACHE_STORE: array
+      SESSION_DRIVER: array
+      QUEUE_CONNECTION: sync
+      MAIL_MAILER: array
+      BCRYPT_ROUNDS: '4'
+      TELESCOPE_ENABLED: 'false'
+      PULSE_ENABLED: 'false'
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, dom, xml, gd, zip, bcmath, intl, pdo_mysql, pdo_sqlite, pcntl
+          tools: composer:v2
+          coverage: none
+      - name: Prepare isolated application
+        run: |
+          cp .env.example .env
+          mkdir -p storage/framework/{cache/data,sessions,views} storage/logs bootstrap/cache
+          echo "APP_KEY=base64:$(php -r 'echo base64_encode(random_bytes(32));')" >> "$GITHUB_ENV"
+      - name: Install PHP dependencies
+        run: composer install --prefer-dist --no-scripts --no-interaction --no-progress
+      - name: Discover Laravel packages
+        run: php artisan package:discover --ansi
+      - name: Build isolated MySQL schema
+        run: php artisan migrate --force --no-ansi
+      - name: Run authorization and concurrency acceptance
+        run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthorizationIntegrityTest.php tests/Feature/AuthorizationConcurrencyTest.php
