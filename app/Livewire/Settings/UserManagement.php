@@ -9,6 +9,7 @@ use App\Services\PasswordResetManagementService;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Livewire\Component;
+use Livewire\Attributes\Locked;
 use Livewire\WithPagination;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -146,6 +147,14 @@ class UserManagement extends Component
 
     }
 
+    #[Locked]
+    public ?string $accessSnapshot = null;
+
+    private function accessFingerprint(User $user): string
+    {
+        return hash('sha256', json_encode([$user->id, $user->name, $user->email, $user->phone, $user->password, $user->roles->pluck('id')->sort()->values()->all(), $user->permissions->pluck('id')->sort()->values()->all()], JSON_THROW_ON_ERROR));
+    }
+
     public function editUser($id)
     {
         try {
@@ -154,6 +163,7 @@ class UserManagement extends Component
 
             // Set user form data
             $this->userId = $user->id;
+            $this->accessSnapshot = $this->accessFingerprint($user);
             $this->name = $user->name;
             $this->email = $user->email;
             $this->phone = $user->phone ?? '';
@@ -201,6 +211,9 @@ class UserManagement extends Component
         try {
             $user = \Illuminate\Support\Facades\DB::transaction(function () {
                 $user = $this->editMode ? User::query()->lockForUpdate()->findOrFail($this->userId) : new User;
+                if ($this->editMode && $this->accessSnapshot !== $this->accessFingerprint($user)) {
+                    throw new \App\Services\Authorization\StaleAccessEdit;
+                }
                 if (! auth()->user()->hasRole('System') && ($user->hasRole('System') || Role::where('name', 'System')->whereIn('id', $this->selectedRoles)->exists())) {
                     throw new \DomainException('System accounts and grants are protected.');
                 }
@@ -224,6 +237,8 @@ class UserManagement extends Component
             }
 
             $this->closeModal();
+        } catch (\App\Services\Authorization\StaleAccessEdit $e) {
+            session()->flash('error', 'Access changed since you opened this editor. Close and reopen it before saving.');
         } catch (\Exception $e) {
             \Illuminate\Support\Facades\Log::error('Error saving user: '.$e->getMessage(), [
                 'user_id' => $this->userId ?? 'new',

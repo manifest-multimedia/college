@@ -106,4 +106,29 @@ class AuthorizationIntegrityTest extends TestCase
         } finally { DB::rollBack(); }
     }
 
+    public function test_stale_user_and_role_editors_preserve_newer_access(): void
+    {
+        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
+        DB::beginTransaction();
+        try {
+            $admin = User::factory()->create();
+            $admin->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            $user = User::factory()->create();
+            $role = Role::create(['name'=>'Synthetic concurrent role','guard_name'=>'web']);
+            $permission = Permission::firstOrCreate(['name'=>'Synthetic concurrent permission','guard_name'=>'web']);
+            $this->actingAs($admin);
+            $a = \Livewire\Livewire::test(\App\Livewire\Settings\UserManagement::class)->call('editUser', $user->id);
+            $b = \Livewire\Livewire::test(\App\Livewire\Settings\UserManagement::class)->call('editUser', $user->id);
+            $a->set('selectedRoles', [$role->id])->call('saveUser');
+            $b->set('selectedRoles', [])->call('saveUser');
+            $this->assertTrue($user->fresh()->hasRole($role));
+            $this->assertSame(1, DB::table('authorization_change_logs')->where('user_id', $user->id)->count());
+            $a = \Livewire\Livewire::test(\App\Livewire\Settings\RoleManagement::class)->call('editRole', $role->id);
+            $b = \Livewire\Livewire::test(\App\Livewire\Settings\RoleManagement::class)->call('editRole', $role->id);
+            $a->set('selectedPermissions', [$permission->id])->call('saveRole');
+            $b->set('selectedPermissions', [])->call('saveRole');
+            $this->assertTrue($role->fresh()->hasPermissionTo($permission));
+            $this->assertSame(1, DB::table('role_permission_change_logs')->where('role_id', $role->id)->count());
+        } finally { DB::rollBack(); }
+    }
 }

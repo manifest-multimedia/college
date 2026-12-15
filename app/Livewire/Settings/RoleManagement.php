@@ -4,6 +4,7 @@ namespace App\Livewire\Settings;
 
 use Illuminate\Support\Facades\Log;
 use Livewire\Component;
+use Livewire\Attributes\Locked;
 use Livewire\WithPagination;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -90,6 +91,14 @@ class RoleManagement extends Component
         $this->dispatch('closeModal');
     }
 
+    #[Locked]
+    public ?string $accessSnapshot = null;
+
+    private function accessFingerprint(Role $role): string
+    {
+        return hash('sha256', json_encode([$role->id, $role->name, $role->description, $role->permissions->pluck('id')->sort()->values()->all()], JSON_THROW_ON_ERROR));
+    }
+
     public function editRole($id)
     {
         try {
@@ -107,6 +116,7 @@ class RoleManagement extends Component
 
             // Set component properties
             $this->roleId = $role->id;
+            $this->accessSnapshot = $this->accessFingerprint($role);
             $this->name = $role->name;
             $this->description = $role->description ?? '';
             $this->selectedPermissions = $role->permissions->pluck('id')->toArray();
@@ -202,6 +212,9 @@ class RoleManagement extends Component
             \Illuminate\Support\Facades\DB::transaction(function () {
             if ($this->editMode) {
                 $role = Role::query()->lockForUpdate()->findOrFail($this->roleId);
+                if ($this->editMode && $this->accessSnapshot !== $this->accessFingerprint($role)) {
+                    throw new \App\Services\Authorization\StaleAccessEdit;
+                }
 
                 if ($role->name === 'System' && ! auth()->user()->hasRole('System')) {
                     session()->flash('error', 'Unauthorized action. The System role is protected.');
@@ -256,6 +269,8 @@ class RoleManagement extends Component
                 }
             });
             $this->closeModal();
+        } catch (\App\Services\Authorization\StaleAccessEdit $e) {
+            session()->flash('error', 'Access changed since you opened this editor. Close and reopen it before saving.');
         } catch (\Exception $e) {
             Log::error('Error saving role: '.$e->getMessage());
             session()->flash('error', 'Failed to save role. Please try again later.');
