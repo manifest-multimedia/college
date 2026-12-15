@@ -188,6 +188,7 @@ class RoleManagement extends Component
 
     public function saveRole()
     {
+        abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
         // Skip validation in view mode
         if (! $this->viewMode) {
             $this->validate();
@@ -200,8 +201,9 @@ class RoleManagement extends Component
         }
 
         try {
+            \Illuminate\Support\Facades\DB::transaction(function () {
             if ($this->editMode) {
-                $role = Role::findOrFail($this->roleId);
+                $role = Role::query()->lockForUpdate()->findOrFail($this->roleId);
 
                 if ($role->name === 'System' && ! auth()->user()->hasRole('System')) {
                     session()->flash('error', 'Unauthorized action. The System role is protected.');
@@ -219,15 +221,21 @@ class RoleManagement extends Component
                     }
                 }
 
+                $before = ['name'=>$role->name, 'permissions'=>$role->permissions()->orderBy('name')->pluck('name')->all()];
                 $role->name = $this->name;
                 $role->description = $this->description;
                 $role->save();
 
                 // Sync permissions
-                $role->syncPermissions($this->selectedPermissions);
+                $permissions = \Spatie\Permission\Models\Permission::where('guard_name', $role->guard_name)->whereIn('id', $this->selectedPermissions)->get();
+                if ($permissions->count() !== count(array_unique($this->selectedPermissions))) {
+                    throw new \DomainException('Invalid permission selection.');
+                }
+                $role->syncPermissions($permissions);
 
                 session()->flash('success', 'Role updated successfully.');
             } else {
+                $before = [];
                 $role = Role::create([
                     'name' => $this->name,
                     'description' => $this->description,
@@ -235,11 +243,20 @@ class RoleManagement extends Component
                 ]);
 
                 // Assign permissions
-                $role->syncPermissions($this->selectedPermissions);
+                $permissions = \Spatie\Permission\Models\Permission::where('guard_name', $role->guard_name)->whereIn('id', $this->selectedPermissions)->get();
+                if ($permissions->count() !== count(array_unique($this->selectedPermissions))) {
+                    throw new \DomainException('Invalid permission selection.');
+                }
+                $role->syncPermissions($permissions);
 
                 session()->flash('success', 'Role created successfully.');
             }
 
+                $after = ['name'=>$role->name, 'permissions'=>$role->permissions()->orderBy('name')->pluck('name')->all()];
+                if ($before !== $after) {
+                    \Illuminate\Support\Facades\DB::table('role_permission_change_logs')->insert(['actor_id'=>auth()->id(),'role_id'=>$role->id,'before'=>json_encode($before, JSON_THROW_ON_ERROR),'after'=>json_encode($after, JSON_THROW_ON_ERROR),'created_at'=>now()]);
+                }
+            });
             $this->closeModal();
         } catch (\Exception $e) {
             Log::error('Error saving role: '.$e->getMessage());

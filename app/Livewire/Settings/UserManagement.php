@@ -87,7 +87,7 @@ class UserManagement extends Component
             'name' => 'required|string|max:255',
             'email' => 'required|email|max:255',
             'phone' => 'nullable|string|max:20',
-            'selectedRoles' => 'required|array|min:1',
+            'selectedRoles' => 'present|array',
             'selectedPermissions' => 'nullable|array',
         ];
 
@@ -227,7 +227,7 @@ class UserManagement extends Component
             // Remote projection must not interrupt the local authorization transaction.
             $bridge = app(AuthCentralSyncBridgeService::class);
             $result = $this->password ? $bridge->syncCollegeUser($user, $this->password) : $bridge->syncRoleAssignments($user);
-            if (! ($result['success'] ?? false) && ($result['action'] ?? '') !== 'skipped') {
+            if (! ($result['success'] ?? false) && config('authentication.method') === 'authcentral') {
                 session()->flash('error', 'Local access saved; AuthCentral synchronization failed.');
             } else {
                 session()->flash('success', 'User saved successfully.');

@@ -84,7 +84,6 @@ class AuthCentralSyncBridgeService
                 // 1. Update existing AuthCentral user
                 $updateData = [
                     'password' => $hashedPassword,
-                    'status' => 'active',
                     'updated_at' => now(),
                 ];
 
@@ -102,11 +101,6 @@ class AuthCentralSyncBridgeService
                     ->table('users')
                     ->where('id', $authCentralUser->id)
                     ->update($updateData);
-
-                // Ensure role assignment exists
-                if ($roleName) {
-                    $this->ensureRoleAssigned($authCentralUser->id, $roleName);
-                }
 
                 Log::info("Synchronized existing user password to AuthCentral: {$email}", [
                     'authcentral_user_id' => $authCentralUser->id,
@@ -144,13 +138,9 @@ class AuthCentralSyncBridgeService
                 'updated_at' => now(),
             ]);
 
-            // Assign role
-            $assignedRole = $roleName ?? 'Student';
-            $this->ensureRoleAssigned($newUserId, $assignedRole);
-
             Log::info("Provisioned new user in AuthCentral: {$email}", [
                 'authcentral_user_id' => $newUserId,
-                'role' => $assignedRole,
+                'role' => null,
                 'student_id' => $studentId,
             ]);
 
@@ -199,10 +189,13 @@ class AuthCentralSyncBridgeService
             'date_of_birth' => $student->date_of_birth,
         ];
 
-        $result = $this->syncUserCredentials($email, $plainPassword, $attributes, 'Student');
+        $result = $this->syncUserCredentials($email, $plainPassword, $attributes);
 
         if (($result['success'] ?? false) && $user) {
-            $this->syncRoleAssignments($user);
+            $projection = $this->syncRoleAssignments($user);
+            if (! ($projection['success'] ?? false)) {
+                return array_merge($result, ['success' => false, 'action' => 'partial', 'message' => 'Credentials synchronized; role projection failed.']);
+            }
         }
 
         return $result;
@@ -226,11 +219,13 @@ class AuthCentralSyncBridgeService
             $roleName = $roleName ?? 'Student';
         }
 
-        $effectiveRole = $roleName ?? ($user->roles->first()?->name ?? 'Staff');
-        $result = $this->syncUserCredentials($user->email, $plainPassword, $attributes, $effectiveRole);
+        $result = $this->syncUserCredentials($user->email, $plainPassword, $attributes);
 
         if ($result['success'] ?? false) {
-            $this->syncRoleAssignments($user);
+            $projection = $this->syncRoleAssignments($user);
+            if (! ($projection['success'] ?? false)) {
+                return array_merge($result, ['success' => false, 'action' => 'partial', 'message' => 'Credentials synchronized; role projection failed.']);
+            }
         }
 
         return $result;
@@ -283,42 +278,6 @@ class AuthCentralSyncBridgeService
             Log::warning("Failed to mirror College360 roles to AuthCentral for {$user->email}: {$e->getMessage()}");
 
             return ['success' => false, 'action' => 'error', 'message' => 'Role synchronization failed.'];
-        }
-    }
-
-    /**
-     * Ensure a role is assigned in AuthCentral's model_has_roles table.
-     */
-    protected function ensureRoleAssigned(int $authCentralUserId, string $roleName): void
-    {
-        try {
-            $role = DB::connection('authcentral')
-                ->table('roles')
-                ->where('name', $roleName)
-                ->first();
-
-            if (! $role) {
-                // Fallback to Student or Staff if specific role is missing
-                $role = DB::connection('authcentral')
-                    ->table('roles')
-                    ->whereIn('name', ['Student', 'Staff'])
-                    ->first();
-            }
-
-            if ($role) {
-                DB::connection('authcentral')
-                    ->table('model_has_roles')
-                    ->updateOrInsert(
-                        [
-                            'role_id' => $role->id,
-                            'model_type' => 'App\Models\User',
-                            'model_id' => $authCentralUserId,
-                        ],
-                        []
-                    );
-            }
-        } catch (\Throwable $e) {
-            Log::warning("Failed to assign role {$roleName} to AuthCentral user {$authCentralUserId}: " . $e->getMessage());
         }
     }
 

@@ -59,7 +59,7 @@ class AuthController extends Controller
                 $responseData = json_decode($response->getBody(), true);
 
                 // Log the complete response for debugging
-                Log::info('Response from AuthCentral:', $responseData);
+                Log::info('AuthCentral identity response received');
 
                 // Extract user data from the new response structure
                 $userData = null;
@@ -87,7 +87,7 @@ class AuthController extends Controller
                 }
 
                 // Log extracted data
-                Log::info('Extracted user data:', ['userData' => $userData, 'roles' => $roles]);
+
 
                 // Validate user data has required fields
                 if ($userData && isset($userData['email']) && isset($userData['name'])) {
@@ -113,7 +113,7 @@ class AuthController extends Controller
                     // Redirect to the intended page or dashboard if no redirect URI is provided
                     return redirect($request->input('redirect_uri') ?? route('dashboard'));
                 } else {
-                    Log::error('Required user fields missing in response:', ['userData' => $userData]);
+                    Log::error('Required user fields missing in AuthCentral response');
 
                     return redirect()->route('login')->withErrors(['login' => 'Authentication failed: Missing required user information.']);
                 }
@@ -124,8 +124,7 @@ class AuthController extends Controller
             // Log failure with status code and error details
             Log::error('Failed to authenticate with AuthCentral:', [
                 'status' => $e->getResponse() ? $e->getResponse()->getStatusCode() : 'N/A',
-                'error' => $e->getMessage(),
-                'body' => $e->getResponse() ? $e->getResponse()->getBody()->getContents() : 'No response body',
+                'exception' => get_class($e),
             ]);
 
             return redirect()->route('login')->withErrors(['login' => 'Authentication failed. Please try again.']);
