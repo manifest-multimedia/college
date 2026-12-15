@@ -16,7 +16,7 @@
     <p>We are unable to open your examination at this moment. Please notify your invigilator and wait for further instructions.</p>
     <p class="instruction">Please avoid repeated sign-in attempts. Return to the examination login only when instructed by your invigilator.</p>
     <a href="{{ route('take-exam') }}">Return to Examination Login</a>
-    <footer>Examination Support · College360</footer>
+    <footer><p>Error: 409 Conflict encountered</p>Examination Support · College360</footer>
 </main>
 </body>
 </html>

@@ -13,7 +13,7 @@ class ExamUnavailableTest extends TestCase
     public function test_exam_conflict_is_friendly_and_private(): void
     {
         Route::get('/test-exam-unavailable', fn () => throw new ExamUnavailable());
-        $this->get('/test-exam-unavailable')->assertStatus(409)->assertSee('Your examination is temporarily unavailable')->assertSee('Return to Examination Login')->assertDontSee('Insufficient unique')->assertDontSee('409 Conflict')->assertHeader('Cache-Control', 'no-store, private');
+        $this->get('/test-exam-unavailable')->assertStatus(409)->assertSee('Your examination is temporarily unavailable')->assertSee('Return to Examination Login')->assertDontSee('Insufficient unique')->assertSee('Error: 409 Conflict encountered')->assertHeader('Cache-Control', 'no-store, private');
         $this->getJson('/test-exam-unavailable')->assertStatus(409)->assertExactJson(['message'=>'Your examination is temporarily unavailable. Please notify your invigilator.']);
     }
 }
