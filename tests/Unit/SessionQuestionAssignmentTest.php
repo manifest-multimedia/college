@@ -42,6 +42,23 @@ class SessionQuestionAssignmentTest extends TestCase
         DB::table('questions')->insert(['id'=>161,'exam_id'=>1,'question_text'=>'<p> QUESTION 1 </p>']);
     }
 
+    public function test_total_questions_count_respects_configured_and_unlimited_sets(): void
+    {
+        foreach ([1, 2] as $id) {
+            DB::table('question_sets')->insert(['id' => $id]);
+            DB::table('exam_question_set')->insert([
+                'exam_id' => 1, 'question_set_id' => $id,
+                'questions_to_pick' => $id === 1 ? 2 : null,
+            ]);
+            foreach (range(1, 3) as $number) {
+                DB::table('questions')->insert([
+                    'question_set_id' => $id, 'question_text' => "Set $id question $number",
+                ]);
+            }
+        }
+        $this->assertSame(166, Exam::findOrFail(1)->total_questions_count);
+    }
+
     public function test_full_assignment_and_idempotent_refresh(): void
     {
         $service = new SessionQuestionAssignment;

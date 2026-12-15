@@ -147,13 +147,6 @@ class Exam extends Model
         // Add questions from question sets
         foreach ($this->questionSets as $questionSet) {
             $questionsToPick = $questionSet->pivot->questions_to_pick;
-            if ($questionsToPick) {
-                $questionsToPick = max(0, $questionsToPick - $existingInSet);
-                if ($questionsToPick === 0) {
-                    continue;
-                }
-            }
-
             if ($questionsToPick && $questionsToPick > 0) {
                 // Use the configured number of questions to pick
                 $totalQuestions += $questionsToPick;
