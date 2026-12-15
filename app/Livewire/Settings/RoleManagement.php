@@ -237,6 +237,7 @@ class RoleManagement extends Component
                     }
                 }
 
+                app(\App\Services\Authorization\AdminBoundary::class)->assertRole(auth()->user(), $role, $this->name, $this->selectedPermissions);
                 $before = ['name'=>$role->name, 'permissions'=>$role->permissions()->orderBy('name')->pluck('name')->all()];
                 $role->name = $this->name;
                 $role->description = $this->description;
@@ -251,6 +252,7 @@ class RoleManagement extends Component
 
                 session()->flash('success', 'Role updated successfully.');
             } else {
+                app(\App\Services\Authorization\AdminBoundary::class)->assertRole(auth()->user(), null, $this->name, $this->selectedPermissions);
                 $before = [];
                 $role = Role::create([
                     'name' => $this->name,
@@ -294,6 +296,7 @@ class RoleManagement extends Component
         try {
             \Illuminate\Support\Facades\DB::transaction(function () {
                 $role = Role::query()->lockForUpdate()->findOrFail($this->roleId);
+                app(\App\Services\Authorization\AdminBoundary::class)->assertRole(auth()->user(), $role, $role->name, []);
                 if (in_array($role->name, ['Super Admin', 'Administrator', 'Student', 'Lecturer', 'System']) || $role->users()->lockForUpdate()->exists()) {
                     throw new \DomainException('Protected or assigned role.');
                 }

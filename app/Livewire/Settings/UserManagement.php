@@ -218,9 +218,7 @@ class UserManagement extends Component
                 if ($this->editMode && $this->accessSnapshot !== $this->accessFingerprint($user)) {
                     throw new \App\Services\Authorization\StaleAccessEdit;
                 }
-                if (! auth()->user()->hasRole('System') && ($user->hasRole('System') || Role::where('name', 'System')->whereIn('id', $this->selectedRoles)->exists())) {
-                    throw new \DomainException('System accounts and grants are protected.');
-                }
+                app(\App\Services\Authorization\AdminBoundary::class)->assertUser(auth()->user(), $user, $this->selectedRoles, $this->selectedPermissions ?? []);
                 $user->name = $this->name;
                 $user->email = $this->email;
                 $user->phone = $this->phone;
@@ -267,6 +265,7 @@ class UserManagement extends Component
                 if ($user->id === auth()->id() || ($user->hasRole('System') && ! auth()->user()->hasRole('System'))) {
                     throw new \DomainException('Protected account.');
                 }
+                app(\App\Services\Authorization\AdminBoundary::class)->assertUser(auth()->user(), $user);
                 app(\App\Services\Authorization\UserAccess::class)->update($user, [], [], auth()->id(), 'Account deletion');
                 $user->delete();
             });

@@ -274,6 +274,52 @@ class AuthorizationIntegrityTest extends TestCase
             $this->assertDatabaseHas('role_permission_change_logs',['role_id'=>$custom->id,'actor_id'=>$admin->id]);
         } finally { DB::rollBack(); }
     }
+    public function test_administrative_boundary_rejects_escalation_and_allows_delegated_access(): void
+    {
+        DB::beginTransaction();
+        try {
+            $adminRole = Role::firstOrCreate(['name'=>'Administrator','guard_name'=>'web']);
+            $superRole = Role::firstOrCreate(['name'=>'Super Admin','guard_name'=>'web']);
+            $allowed = Permission::firstOrCreate(['name'=>'synthetic delegated permission','guard_name'=>'web']);
+            $denied = Permission::firstOrCreate(['name'=>'synthetic restricted permission','guard_name'=>'web']);
+            $actor = User::factory()->create();
+            $actor->assignRole($adminRole);
+            $actor->givePermissionTo($allowed);
+            $target = User::factory()->create();
+            $super = User::factory()->create();
+            $super->assignRole($superRole);
+            $custom = Role::create(['name'=>'Synthetic restricted role','guard_name'=>'web']);
+            $custom->givePermissionTo($denied);
+            $boundary = app(\App\Services\Authorization\AdminBoundary::class);
+            $attempts = [
+                fn () => $boundary->assertUser($actor, $target, [$superRole->id]),
+                fn () => $boundary->assertUser($actor, $super),
+                fn () => $boundary->assertUser($actor, $actor),
+                fn () => $boundary->assertUser($actor, $target, [], [$denied->id]),
+                fn () => $boundary->assertUser($actor, $target, [$custom->id]),
+                fn () => $boundary->assertRole($actor, $superRole, $superRole->name, []),
+                fn () => $boundary->assertRole($actor, null, 'Synthetic new role', [$denied->id]),
+                fn () => $boundary->assertRole($actor, $custom, $custom->name, []),
+            ];
+            foreach ($attempts as $attempt) {
+                try { $attempt(); $this->fail('Privilege escalation accepted'); }
+                catch (\DomainException) { $this->addToAssertionCount(1); }
+            }
+            $boundary->assertUser($actor, $target, [], [$allowed->id]);
+            $boundary->assertRole($actor, null, 'Synthetic delegated role', [$allowed->id]);
+            $this->actingAs($actor);
+            \Livewire\Livewire::test(\App\Livewire\Settings\UserManagement::class)
+                ->call('editUser', $target->id)->set('selectedRoles', [$superRole->id])->call('saveUser');
+            $this->assertFalse($target->fresh()->hasRole('Super Admin'));
+            \Livewire\Livewire::test(\App\Livewire\Settings\UserManagement::class)
+                ->call('confirmDelete', $super->id)->call('deleteUser');
+            $this->assertNotNull($super->fresh());
+            \Livewire\Livewire::test(\App\Livewire\Settings\RoleManagement::class)
+                ->call('editRole', $superRole->id)->set('selectedPermissions', [$allowed->id])->call('saveRole');
+            $this->assertFalse($superRole->fresh()->hasPermissionTo($allowed));
+        } finally { DB::rollBack(); }
+    }
+
     public function test_http_sso_callback_preserves_revocation_and_rejects_external_redirect(): void
     {
         DB::beginTransaction();
