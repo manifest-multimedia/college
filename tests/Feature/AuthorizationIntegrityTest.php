@@ -65,4 +65,45 @@ class AuthorizationIntegrityTest extends TestCase
         } finally { DB::rollBack(); }
     }
 
+    public function test_role_editor_audits_changes_and_rolls_back_invalid_permissions(): void
+    {
+        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
+        DB::beginTransaction();
+        try {
+            $admin = User::factory()->create(['email'=>'synthetic-role-editor@example.test']);
+            $admin->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            $role = Role::create(['name'=>'Synthetic editor role','guard_name'=>'web']);
+            $permission = Permission::firstOrCreate(['name'=>'synthetic editor permission','guard_name'=>'web']);
+            $this->actingAs($admin);
+            $component = \Livewire\Livewire::test(\App\Livewire\Settings\RoleManagement::class)->call('editRole', $role->id)->set('selectedPermissions', [$permission->id])->call('saveRole');
+            $this->assertTrue($role->fresh()->hasPermissionTo($permission));
+            $this->assertSame(1, DB::table('role_permission_change_logs')->where('role_id',$role->id)->count());
+            $component->call('editRole',$role->id)->set('name','Synthetic invalid rename')->set('selectedPermissions',[999999999])->call('saveRole');
+            $this->assertSame('Synthetic editor role',$role->fresh()->name);
+            $this->assertTrue($role->fresh()->hasPermissionTo($permission));
+            $this->assertSame(1, DB::table('role_permission_change_logs')->where('role_id',$role->id)->count());
+        } finally { DB::rollBack(); }
+    }
+
+    public function test_user_editor_updates_access_and_records_actor(): void
+    {
+        $this->assertSame('college_acceptance_1214_v2', DB::connection()->getDatabaseName());
+        DB::beginTransaction();
+        try {
+            $admin = User::factory()->create(['email'=>'synthetic-user-editor@example.test']);
+            $admin->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            $user = User::factory()->create(['email'=>'synthetic-edited-user@example.test']);
+            $role = Role::firstOrCreate(['name'=>'Synthetic user editor role','guard_name'=>'web']);
+            $permission = Permission::firstOrCreate(['name'=>'synthetic user editor permission','guard_name'=>'web']);
+            $this->actingAs($admin);
+            $component = \Livewire\Livewire::test(\App\Livewire\Settings\UserManagement::class)->call('editUser',$user->id)->set('selectedRoles',[$role->id])->set('selectedPermissions',[$permission->id])->call('saveUser');
+            $this->assertTrue($user->fresh()->hasRole($role));
+            $this->assertTrue($user->fresh()->hasDirectPermission($permission));
+            $this->assertSame($admin->id, DB::table('authorization_change_logs')->where('user_id',$user->id)->value('actor_id'));
+            $component->call('editUser',$user->id)->set('selectedRoles',[])->set('selectedPermissions',[])->call('saveUser');
+            $this->assertTrue($user->fresh()->roles->isEmpty());
+            $this->assertTrue($user->fresh()->permissions->isEmpty());
+        } finally { DB::rollBack(); }
+    }
+
 }
