@@ -399,7 +399,7 @@
             <h1 class="error-title">Something Went Wrong</h1>
             <p class="error-message">
                 We're sorry, but something unexpected happened on our server. 
-                Our technical team has been notified and is working to fix the issue.
+                Please contact support if the issue persists. If you are taking an examination, notify your invigilator before leaving this page.
             </p>
 
             <!-- Additional Details -->
@@ -409,6 +409,10 @@
                     Please try again in a few moments or contact support if the problem persists.
                 </p>
             </div>
+
+            @if(request()->attributes->get('support_incident_reference'))
+                <p class="error-message">Incident reference: {{ request()->attributes->get('support_incident_reference') }}</p>
+            @endif
 
             <!-- Action Buttons -->
             <div class="action-buttons">
@@ -425,7 +429,7 @@
             <!-- Support Information -->
             @php
                 try {
-                    $supportEmail = config('branding.institution.support_email');
+                    $supportEmail = config('support.email', 'support@manifestghana.com');
                 } catch (\Throwable $e) {
                     $supportEmail = null;
                 }

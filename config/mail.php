@@ -37,6 +37,16 @@ return [
 
     'mailers' => [
 
+        'support' => [
+            'transport' => 'smtp',
+            'host' => env('SUPPORT_MAIL_HOST', env('MAIL_HOST', '127.0.0.1')),
+            'port' => env('SUPPORT_MAIL_PORT', env('MAIL_PORT', 587)),
+            'scheme' => env('SUPPORT_MAIL_SCHEME', env('MAIL_SCHEME')),
+            'username' => env('SUPPORT_MAIL_USERNAME', env('MAIL_USERNAME')),
+            'password' => env('SUPPORT_MAIL_PASSWORD', env('MAIL_PASSWORD')),
+            'timeout' => 5,
+        ],
+
         'smtp' => [
             'transport' => 'smtp',
             'url' => env('MAIL_URL'),
