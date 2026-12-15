@@ -39,6 +39,13 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {
+        $exceptions->render(function (\App\Exceptions\ExamUnavailable $exception, \Illuminate\Http\Request $request) {
+            $headers = ['Cache-Control' => 'no-store, private'];
+            if ($request->expectsJson()) {
+                return response()->json(['message' => $exception->getMessage()], 409, $headers);
+            }
+            return response()->view('errors.exam-unavailable', [], 409, $headers);
+        });
         $exceptions->report(function (\Throwable $exception) {
             if ($exception instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface
                 && $exception->getStatusCode() < 500) {

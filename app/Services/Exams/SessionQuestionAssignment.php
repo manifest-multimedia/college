@@ -23,8 +23,8 @@ final class SessionQuestionAssignment
             $target = (int) $locked->exam->questions_per_session;
             $identities = $rows->map(fn ($row) => QuestionIdentity::fromText((string) $row->question?->question_text));
             if ($rows->contains(fn ($row) => !$row->question) || ($target > 0 && $rows->count() > $target)) {
-                Log::error('Exam assignment requires administrator review', ['session_id' => $locked->id]);
-                throw new \Symfony\Component\HttpKernel\Exception\HttpException(409, 'Examination question assignment requires administrator review.');
+                Log::error('Exam assignment requires administrator review', ['exam_id' => $locked->exam_id, 'session_id' => $locked->id]);
+                throw new \App\Exceptions\ExamUnavailable();
             }
             if ($identities->unique()->count() !== $rows->count()) {
                 Log::warning('Preserving existing duplicate examination question content', ['session_id' => $locked->id]);
@@ -35,8 +35,8 @@ final class SessionQuestionAssignment
             $candidates = $locked->exam->generateSessionQuestions(true, $identities->all(), $rows->pluck('question_id')->all());
             $needed = $target > 0 ? $target - $rows->count() : $candidates->count();
             if ($needed <= 0 || $candidates->count() < $needed) {
-                Log::error('Insufficient unique exam questions', ['session_id' => $locked->id, 'needed' => $needed, 'available' => $candidates->count()]);
-                throw new \Symfony\Component\HttpKernel\Exception\HttpException(409, 'Insufficient unique examination questions. Please contact the administrator.');
+                Log::error('Insufficient unique exam questions', ['exam_id' => $locked->exam_id, 'session_id' => $locked->id, 'needed' => $needed, 'available' => $candidates->count()]);
+                throw new \App\Exceptions\ExamUnavailable();
             }
             $order = (int) $rows->max('display_order');
             $now = now();
