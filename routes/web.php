@@ -244,6 +244,9 @@ Route::middleware([
         Route::get('/exams/generate-password', [App\Http\Controllers\ExamController::class, 'generatePassword'])->name('exams.generate-password');
         Route::post('/exams/validate-form', [App\Http\Controllers\ExamController::class, 'validateForm'])->name('exams.validate-form');
 
+        Route::get('/exam-integrity/{examId}', [\App\Http\Controllers\Exams\ExamCohortIntegrityController::class, 'show'])->whereNumber('examId')->name('exams.integrity.show');
+        Route::get('/exam-integrity/{examId}/export', [\App\Http\Controllers\Exams\ExamCohortIntegrityController::class, 'export'])->whereNumber('examId')->name('exams.integrity.export');
+
         // Wildcard route - MUST be after specific /exams/* routes
         Route::get('/exams/{exam}', \App\Livewire\ExamDetail::class)->name('exams.show');
 

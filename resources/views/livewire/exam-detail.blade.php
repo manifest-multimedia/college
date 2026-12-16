@@ -21,7 +21,10 @@
         <div class="card-body">
             <div class="d-flex justify-content-between align-items-center">
                 <h4 class="mb-0">Session integrity monitoring</h4>
-                <button class="btn btn-sm btn-light-primary" wire:click="toggleIntegrity" wire:loading.attr="disabled">{{ $showIntegrity ? 'Hide report' : 'Scan sessions' }}</button>
+                <div class="d-flex gap-2 flex-wrap">
+                    <a class="btn btn-sm btn-primary" href="{{ route('exams.integrity.show', $exam->id) }}">Cohort integrity audit</a>
+                    <button class="btn btn-sm btn-light-primary" wire:click="toggleIntegrity" wire:loading.attr="disabled">{{ $showIntegrity ? 'Hide report' : 'Scan sessions' }}</button>
+                </div>
             </div>
             @if($integrity !== null)
                 <p class="text-muted mt-3">Read-only scan against the current configured paper size and question text. Historical configuration changes may affect results.</p>

@@ -76,7 +76,8 @@
                                                         Session #{{ $session->id }} - {{ $session->created_at->format('d M, Y H:i:s') }}
                                                     </option>
                                                 @endforeach
-                                            </select>
+                                        </select>
+                                        <a href="{{ route('exams.integrity.show', $exam_id) }}" class="btn btn-sm btn-light-primary mt-2">Audit all sessions for this exam</a>
                                         </div>
                                     </div>
                                 @elseif($exam_id)
