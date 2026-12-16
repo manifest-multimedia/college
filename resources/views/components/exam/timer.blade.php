@@ -6,7 +6,8 @@
     'extraTimeMinutes' => 0,
     'isRestored' => false,
     'debug' => false,
-    'deferSubmission' => false
+    'deferSubmission' => false,
+    'preview' => false
 ])
 
 <div {{ $attributes->merge(['class' => 'exam-timer']) }}>
@@ -131,6 +132,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     
     // Initialize the timer service
+    window.examTimer?.stop();
     const timer = new ExamTimerService({
         examSessionId: '{{ $examSessionId }}',
         timerElementId: 'exam-countdown-timer',
@@ -139,6 +141,7 @@ document.addEventListener('DOMContentLoaded', function() {
         endTimeIso: '{{ $completedAt }}',
         hasExtraTime: {{ $hasExtraTime ? 'true' : 'false' }},
         extraTimeMinutes: {{ $extraTimeMinutes }},
+        preview: @js($preview),
         debug: {{ $debug ? 'true' : 'false' }},
         debugElementId: 'timer-debug',
         submitCallback: function() {
@@ -171,6 +174,13 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Make timer available globally for debugging
     window.examTimer = timer;
+    window.addEventListener('pagehide', () => timer.stop());
+    window.addEventListener('pageshow', event => {
+        if (event.persisted && !timer.hasSubmitted) {
+            timer.start();
+            timer.startSync();
+        }
+    });
     
     // Update server time and device time clocks
     function updateClocks() {

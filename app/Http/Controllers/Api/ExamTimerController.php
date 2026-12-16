@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Exam;
 use App\Models\ExamSession;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -18,24 +19,35 @@ class ExamTimerController extends Controller
     public function checkStatus(Request $request)
     {
         $request->validate([
-            'exam_session_id' => 'required|exists:exam_sessions,id',
+            'exam_session_id' => 'required|integer|min:1',
         ]);
 
         try {
-            $examSession = ExamSession::findOrFail($request->exam_session_id);
+            // A heartbeat is read-only. Avoid the Exam retrieved observer, which
+            // can recheck the question bank or write schedule status on each poll.
+            // The scheduler and examination login still manage exam transitions.
+            $examSession = Exam::withoutEvents(fn () => ExamSession::with('exam')->find($request->exam_session_id));
+            if (! $examSession) {
+                return response()->json(['message' => 'Invalid examination session.', 'errors' => ['exam_session_id' => ['Invalid examination session.']]], 422);
+            }
 
-            // Check if the exam is still active (not expired)
-            $isActive = $examSession->adjustedCompletionTime->gt(now());
+            $deadline = $examSession->adjustedCompletionTime;
+            if (! $deadline) {
+                return response()->json(['message' => 'Examination timer is not available.'], 409);
+            }
+            $serverTime = now();
+            $isActive = $deadline->gt($serverTime);
+            $serverTimeIso = $serverTime->toIso8601String();
 
             return response()->json([
                 'isActive' => $isActive,
-                'endTimeIso' => $examSession->adjustedCompletionTime->toIso8601String(),
-                'serverTimeIso' => now()->toIso8601String(),
-                'currentServerTime' => now()->toIso8601String(),
+                'endTimeIso' => $deadline->toIso8601String(),
+                'serverTimeIso' => $serverTimeIso,
+                'currentServerTime' => $serverTimeIso,
                 'hasExtraTime' => $examSession->extra_time_minutes > 0,
                 'extraTimeMinutes' => (int) $examSession->extra_time_minutes,
-                'remainingSeconds' => $isActive ? now()->diffInSeconds($examSession->adjustedCompletionTime, false) : 0,
-            ]);
+                'remainingSeconds' => $isActive ? max(0, (int) $serverTime->diffInSeconds($deadline, false)) : 0,
+            ])->header('Cache-Control', 'private, no-store');
         } catch (\Exception $e) {
             Log::error('Error checking exam timer status', [
                 'error' => $e->getMessage(),
@@ -44,7 +56,6 @@ class ExamTimerController extends Controller
 
             return response()->json([
                 'error' => 'Failed to check exam timer status',
-                'message' => $e->getMessage(),
             ], 500);
         }
     }

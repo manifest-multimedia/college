@@ -22,14 +22,20 @@ class ExamTimerService {
         // Features
         this.hasExtraTime = config.hasExtraTime || false;
         this.extraTimeMinutes = config.extraTimeMinutes || 0;
-        this.autoSubmit = config.autoSubmit !== false;
+        this.preview = config.preview === true;
+        this.autoSubmit = !this.preview && config.autoSubmit !== false;
 
         // Callbacks
         this.submitCallback = config.submitCallback || null;
         this.extraTimeCallback = config.extraTimeCallback || null;
 
         // Settings
-        this.syncInterval = config.syncInterval || 30000; // 30 seconds
+        this.syncInterval = config.syncInterval || 45000;
+        this.pollJitter = config.pollJitter ?? 15000;
+        this.expiryJitter = config.expiryJitter ?? 15000;
+        this.requestTimeout = config.requestTimeout || 15000;
+        this.retryBase = config.retryBase || 10000;
+        this.retryCap = config.retryCap || 60000;
         this.debug = config.debug || false;
         this.debugElement = document.getElementById(config.debugElementId || 'timer-debug');
 
@@ -39,6 +45,7 @@ class ExamTimerService {
             // Simple fallback mock
             this.clock = {
                 now: () => new Date().getTime(),
+                date: () => new Date(),
                 sync: () => { }
             };
         } else {
@@ -48,6 +55,10 @@ class ExamTimerService {
         // State
         this.timerInterval = null;
         this.syncIntervalId = null;
+        this.syncPromise = null;
+        this.syncController = null;
+        this.failedSyncs = 0;
+        this.expiryPending = false;
         this.isTimerRunning = false;
         this.hasSubmitted = false;
         this.timeLeft = 0;
@@ -86,14 +97,15 @@ class ExamTimerService {
     }
 
     start() {
-        if (this.isTimerRunning) return;
+        if (this.isTimerRunning || this.hasSubmitted) return;
 
         // Update immediately
+        this.isTimerRunning = true;
+        this.expiryPending = false;
         this.update();
 
         // Run every second
-        this.timerInterval = setInterval(this.update, 1000);
-        this.isTimerRunning = true;
+        if (this.isTimerRunning) this.timerInterval = setInterval(this.update, 1000);
     }
 
     stop() {
@@ -102,6 +114,8 @@ class ExamTimerService {
             this.timerInterval = null;
         }
         this.isTimerRunning = false;
+        this.clearScheduledSync();
+        this.syncController?.abort();
     }
 
     /**
@@ -130,7 +144,7 @@ class ExamTimerService {
         if (!this.timerElement) return;
 
         if (milliseconds <= 0) {
-            this.timerElement.innerHTML = `<span class="text-danger fw-bold">Time's up!</span>`;
+            this.timerElement.innerHTML = `<span class="text-danger fw-bold">Time's up! ${this.hasSubmitted ? '' : 'Waiting for server confirmation…'}</span>`;
             return;
         }
 
@@ -161,53 +175,108 @@ class ExamTimerService {
      * Handle time expiration
      */
     handleExpiration() {
-        this.log('Timer expired locally. Checking with server...');
+        if (!this.isTimerRunning || this.hasSubmitted || this.expiryPending) return;
+        if (this.preview) {
+            // Preview sessions have no persisted server-side examination record.
+            this.confirmExpiration();
+            return;
+        }
+        this.expiryPending = true;
+        this.log('Timer expired locally. Waiting for authoritative server status.');
+        // The existing in-flight request can confirm expiry. On failure, respect
+        // its backoff instead of allowing every one-second tick to restart it.
+        if (!this.syncPromise && (!this.failedSyncs || this.syncIntervalId === null)) {
+            this.scheduleSync(this.failedSyncs ? this.retryDelay() : this.jitter(this.expiryJitter));
+        }
+    }
 
-        // Double check with server before submitting
-        this.sync().then(status => {
-            // Recalculate with fresh sync
-            const now = this.clock.now();
-            const end = new Date(this.endTimeIso).getTime();
+    confirmExpiration() {
+        if (!this.isTimerRunning || this.hasSubmitted) return;
+        this.hasSubmitted = true;
+        this.timeLeft = 0;
+        this.stop();
+        this.render(0);
+        this.log('Expiration confirmed by server.');
+        if (this.autoSubmit && this.submitCallback) {
+            this.showNotification('Time expired. Submitting exam...', 'warning');
+            // The V2 submission workflow owns delivery/recovery of final answers.
+            this.submitCallback();
+        }
+    }
 
-            if (end - now <= 0) {
-                this.log('Expiration confirmed by server.');
-                this.stop();
+    jitter(maximum) {
+        return Math.floor(Math.random() * Math.max(0, maximum));
+    }
 
-                if (this.autoSubmit && !this.hasSubmitted) {
-                    this.hasSubmitted = true;
-                    this.showNotification('Time expired. Submitting exam...', 'warning');
+    retryDelay() {
+        return Math.min(this.retryCap, this.retryBase * 2 ** Math.min(10, Math.max(0, this.failedSyncs - 1)))
+            + this.jitter(this.pollJitter);
+    }
 
-                    if (this.submitCallback) {
-                        this.submitCallback();
-                    }
-                }
-            } else {
-                this.log('Server says time remains (Clock drift corrected). Resuming...');
-                this.update(); // Update immediately with new time
-            }
-        });
+    clearScheduledSync() {
+        if (this.syncIntervalId !== null) clearTimeout(this.syncIntervalId);
+        this.syncIntervalId = null;
+    }
+
+    scheduleSync(delay) {
+        if (!this.isTimerRunning || this.hasSubmitted) return;
+        this.clearScheduledSync();
+        this.syncIntervalId = setTimeout(() => {
+            this.syncIntervalId = null;
+            this.sync();
+        }, delay);
     }
 
     /**
      * Start background synchronization
      */
     startSync() {
-        // Initial sync
-        this.sync();
-
-        // Periodic sync
-        this.syncIntervalId = setInterval(this.sync, this.syncInterval);
+        if (this.preview || this.syncIntervalId !== null || this.syncPromise) return;
+        // The page already contains a server timestamp and an absolute deadline.
+        // Stagger initial polls so a whole cohort does not hit PHP simultaneously.
+        this.scheduleSync(this.jitter(this.pollJitter));
     }
 
     /**
      * Sync with server to update ExamClock and check status
      */
-    async sync() {
+    sync() {
+        if (this.preview || !this.isTimerRunning || this.hasSubmitted) return Promise.resolve(null);
+        if (this.syncPromise) return this.syncPromise;
+        this.clearScheduledSync();
+        this.syncPromise = this.fetchStatus().then(data => {
+            if (!this.isTimerRunning) return null;
+            this.failedSyncs = 0;
+            this.expiryPending = false;
+            // Only a successful, validated server response can confirm expiry.
+            if (data.isActive === false) this.confirmExpiration();
+            else this.applyStatus(data);
+            return data;
+        }).catch(() => {
+            if (this.isTimerRunning) {
+                this.failedSyncs++;
+                this.log('Timer status unavailable; retry scheduled.', { failures: this.failedSyncs });
+            }
+            return null;
+        }).finally(() => {
+            this.syncPromise = null;
+            if (!this.isTimerRunning || this.hasSubmitted) return;
+            this.scheduleSync(this.failedSyncs ? this.retryDelay() : this.syncInterval + this.jitter(this.pollJitter));
+        });
+        return this.syncPromise;
+    }
+
+    async fetchStatus() {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        this.syncController = controller;
+        const timeout = controller ? setTimeout(() => controller.abort(), this.requestTimeout) : null;
         try {
             const response = await fetch(this.endpoints.checkStatus, {
                 method: 'POST',
+                ...(controller ? { signal: controller.signal } : {}),
                 headers: {
                     'Content-Type': 'application/json',
+                    'Accept': 'application/json',
                     'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content')
                 },
                 body: JSON.stringify({ exam_session_id: this.examSessionId })
@@ -216,7 +285,21 @@ class ExamTimerService {
             if (!response.ok) throw new Error('Sync failed');
 
             const data = await response.json();
+            if (typeof data?.isActive !== 'boolean' || !Number.isFinite(Date.parse(data.serverTimeIso))
+                || !Number.isFinite(Date.parse(data.endTimeIso))) {
+                throw new Error('Invalid timer status');
+            }
+            if (data.isActive === false && Date.parse(data.endTimeIso) > Date.parse(data.serverTimeIso)) {
+                throw new Error('Inconsistent timer status');
+            }
+            return data;
+        } finally {
+            if (timeout !== null) clearTimeout(timeout);
+            if (this.syncController === controller) this.syncController = null;
+        }
+    }
 
+    applyStatus(data) {
             // 1. Update Clock Offset
             if (data.serverTimeIso) {
                 this.clock.sync(data.serverTimeIso);
@@ -250,12 +333,6 @@ class ExamTimerService {
                 }
             }
 
-            return data;
-
-        } catch (e) {
-            console.error('Timer sync failed:', e);
-            return null;
-        }
     }
 
     showNotification(message, type = 'info') {
