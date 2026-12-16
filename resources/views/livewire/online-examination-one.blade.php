@@ -222,7 +222,7 @@
    @endpush
 
     @push('scripts')
- <script src="{{ asset('js/services/ExamTimerService.js') }}"></script>
+ <script src="{{ asset('js/services/ExamTimerService.js') }}?v={{ filemtime(public_path('js/services/ExamTimerService.js')) }}"></script>
 
     <script>
         document.addEventListener('livewire:initialized', function() {

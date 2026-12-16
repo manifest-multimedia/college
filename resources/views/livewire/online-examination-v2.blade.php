@@ -80,7 +80,7 @@
                                         :hasExtraTime="$examSession->extra_time_minutes > 0"
                                         :extraTimeMinutes="$examSession->extra_time_minutes ?? 0" 
                                         :isRestored="$examSession->is_restored ?? false"
-                                        :debug="false" :deferSubmission="true"
+                                        :debug="false" :deferSubmission="true" :preview="$isPreview"
                                         class="mt-3" />
                                 @elseif ($readOnlyMode && $readOnlyReason === 'completed')
                                     <div class="alert alert-info mt-3 mb-0">
@@ -404,7 +404,7 @@
     @include('components.partials.exam-security')
 
     <link href="{{ asset('css/exam-timer.css') }}" rel="stylesheet">
-    <script src="{{ asset('js/services/ExamTimerService.js') }}"></script>
+    <script src="{{ asset('js/services/ExamTimerService.js') }}?v={{ filemtime(public_path('js/services/ExamTimerService.js')) }}"></script>
 
     <style>
         .question {

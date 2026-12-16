@@ -298,7 +298,7 @@
     </div>
 
 @push('scripts')
-   <script src="{{ asset('js/services/ExamTimerService.js') }}"></script>
+   <script src="{{ asset('js/services/ExamTimerService.js') }}?v={{ filemtime(public_path('js/services/ExamTimerService.js')) }}"></script>
     <script>
         let questionToClearV1 = null;
         
