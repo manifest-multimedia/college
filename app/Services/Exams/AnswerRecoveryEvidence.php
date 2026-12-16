@@ -18,14 +18,16 @@ final class AnswerRecoveryEvidence
                 throw new DomainException('Recovery evidence is not eligible.');
             }
             $assigned = $session->sessionQuestions()->pluck('question_id')->map(fn ($id) => (int) $id)->all();
+            $options = Option::whereIn('id', array_values(array_filter($answers, fn ($value) => is_scalar($value) && ctype_digit((string) $value))))
+                ->pluck('question_id', 'id');
             $normalized = [];
             foreach ($answers as $questionId => $optionId) {
-                if (! ctype_digit((string) $questionId) || ! in_array((int) $questionId, $assigned, true)
-                    || (! is_int($optionId) && ! is_string($optionId)) || ! ctype_digit((string) $optionId)
-                    || ! Option::where('question_id', $questionId)->whereKey($optionId)->exists()) {
+                if (! ctype_digit((string) $questionId) || (string) (int) $questionId !== (string) $questionId || ! in_array((int) $questionId, $assigned, true)
+                    || ($optionId !== null && ((! is_int($optionId) && ! is_string($optionId)) || ! ctype_digit((string) $optionId)
+                    || (int) $options->get($optionId) !== (int) $questionId))) {
                     throw new DomainException('Invalid recovery evidence.');
                 }
-                $normalized[(int) $questionId] = (int) $optionId;
+                $normalized[(int) $questionId] = $optionId === null ? null : (int) $optionId;
             }
             ksort($normalized);
             $payload = json_encode($normalized, JSON_THROW_ON_ERROR);

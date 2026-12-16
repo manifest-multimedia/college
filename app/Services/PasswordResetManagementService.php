@@ -13,7 +13,6 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
-use Spatie\Permission\Models\Role;
 
 class PasswordResetManagementService
 {
@@ -82,13 +81,7 @@ class PasswordResetManagementService
             $student->save();
         }
 
-        // Ensure user has Student role
-        if (! $user->hasRole('Student')) {
-            $studentRole = Role::where('name', 'Student')->first();
-            if ($studentRole) {
-                $user->assignRole($studentRole);
-            }
-        }
+        // Credential resets must preserve the existing account's authorization.
 
         // 2. Update user password and force change flag
         $user->password = Hash::make($plainPassword);

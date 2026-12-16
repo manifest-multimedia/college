@@ -14,9 +14,16 @@ class UserAccess
             $locked = User::query()->lockForUpdate()->findOrFail($user->id);
             $before = $this->snapshot($locked);
             $roleModels = Role::where('guard_name', 'web')->whereIn('id', $roles)->orderBy('id')->lockForUpdate()->get();
-            $permissionModels = Permission::where('guard_name', 'web')->whereIn('id', $permissions)->get();
+            $permissionModels = Permission::where('guard_name', 'web')->whereIn('id', $permissions)->orderBy('id')->lockForUpdate()->get();
             if ($roleModels->count() !== count(array_unique($roles)) || $permissionModels->count() !== count(array_unique($permissions))) {
                 throw new \DomainException('Invalid role or permission selection.');
+            }
+            if (in_array('System',$before['roles'],true) && ! $roleModels->contains('name','System')) {
+                $system = Role::where('guard_name','web')->where('name','System')->lockForUpdate()->firstOrFail();
+                if (! DB::table('model_has_roles')->where('role_id',$system->id)->where('model_type',User::class)
+                    ->where('model_id','<>',$locked->id)->lockForUpdate()->exists()) {
+                    throw new \DomainException('The last System account cannot lose its System role.');
+                }
             }
             $locked->syncRoles($roleModels);
             $locked->syncPermissions($permissionModels);
@@ -26,6 +33,23 @@ class UserAccess
             }
         });
         $user->unsetRelation('roles')->unsetRelation('permissions');
+    }
+
+    /** Initial entitlement is granted only during creation, never when reusing an account. */
+    public function provisionNewStudent(User $user): void
+    {
+        if (! $user->wasRecentlyCreated) {
+            return;
+        }
+        DB::transaction(function () use ($user) {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+            if ($locked->roles()->exists() || DB::table('authorization_change_logs')->where('user_id', $locked->id)->exists()) {
+                return;
+            }
+            $role = Role::where('guard_name', 'web')->where('name', 'Student')->firstOrFail();
+            $this->update($locked, [$role->id], $locked->permissions()->pluck('permissions.id')->all(), auth()->id(), 'Initial student account provisioning');
+        });
+        $user->unsetRelation('roles');
     }
 
     private function snapshot(User $user): array

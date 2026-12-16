@@ -17,7 +17,6 @@ use Maatwebsite\Excel\Concerns\WithBatchInserts;
 use Maatwebsite\Excel\Concerns\WithChunkReading;
 use Maatwebsite\Excel\Concerns\WithHeadingRow;
 use Maatwebsite\Excel\Concerns\WithValidation;
-use Spatie\Permission\Models\Role;
 
 class StudentImporter implements ToCollection, WithBatchInserts, WithChunkReading, WithHeadingRow, WithValidation
 {
@@ -428,14 +427,7 @@ class StudentImporter implements ToCollection, WithBatchInserts, WithChunkReadin
                 );
             }
 
-            if (! $user->hasRole('Student')) {
-                $studentRole = Role::where('name', 'Student')->first();
-                if (! $studentRole) {
-                    throw new \RuntimeException('The Student role is not configured.');
-                }
-
-                $user->assignRole($studentRole);
-            }
+            // Reusing an account must not restore previously revoked access.
 
             if ((int) $student->user_id !== (int) $user->id) {
                 $student->update(['user_id' => $user->id]);
@@ -451,12 +443,7 @@ class StudentImporter implements ToCollection, WithBatchInserts, WithChunkReadin
             'password' => Hash::make($student->student_id),
         ]);
 
-        $studentRole = Role::where('name', 'Student')->first();
-        if (! $studentRole) {
-            throw new \RuntimeException('The Student role is not configured.');
-        }
-
-        $user->assignRole($studentRole);
+        app(\App\Services\Authorization\UserAccess::class)->provisionNewStudent($user);
         $student->update(['user_id' => $user->id]);
         $this->importStats['accounts_created']++;
     }

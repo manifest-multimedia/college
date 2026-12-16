@@ -3,7 +3,10 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Exam;
 use App\Models\ExamSession;
+use App\Services\Exams\ExamSubmission;
+use App\Services\Exams\ExamLiveProgress;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -18,33 +21,63 @@ class ExamTimerController extends Controller
     public function checkStatus(Request $request)
     {
         $request->validate([
-            'exam_session_id' => 'required|exists:exam_sessions,id',
+            'exam_session_id' => 'required|integer|min:1',
         ]);
+        return $this->status($request, (int) $request->exam_session_id);
+    }
+
+    public function checkBrowserStatus(Request $request, int $session)
+    {
+        return $this->status($request, $session, true);
+    }
+
+    private function status(Request $request, int $session, bool $collectProgress = false)
+    {
 
         try {
-            $examSession = ExamSession::findOrFail($request->exam_session_id);
+            // The legacy status check is read-only. Avoid the Exam retrieved observer, which
+            // can recheck the question bank or write schedule status on each poll.
+            // The scheduler and examination login still manage exam transitions.
+            $examSession = Exam::withoutEvents(fn () => ExamSession::with('exam')->find($session));
+            if (! $examSession) {
+                return response()->json(['message' => 'Invalid examination session.', 'errors' => ['exam_session_id' => ['Invalid examination session.']]], 422);
+            }
 
-            // Check if the exam is still active (not expired)
-            $isActive = $examSession->adjustedCompletionTime->gt(now());
+            $deadline = $examSession->adjustedCompletionTime;
+            if (! $deadline) {
+                return response()->json(['message' => 'Examination timer is not available.'], 409);
+            }
+            $serverTime = now();
+            $isActive = $deadline->gt($serverTime);
+            $serverTimeIso = $serverTime->toIso8601String();
+
+            if ($collectProgress) {
+                try {
+                    app(ExamLiveProgress::class)->record($request, $examSession);
+                } catch (\Throwable $e) {
+                    // Optional monitoring must never interrupt authoritative
+                    // timer checks; avoid a burst of log writes during outages.
+                    if (random_int(1, 100) === 1) Log::warning('Exam live progress unavailable', ['exception' => get_class($e)]);
+                }
+            }
 
             return response()->json([
                 'isActive' => $isActive,
-                'endTimeIso' => $examSession->adjustedCompletionTime->toIso8601String(),
-                'serverTimeIso' => now()->toIso8601String(),
-                'currentServerTime' => now()->toIso8601String(),
+                'endTimeIso' => $deadline->toIso8601String(),
+                'serverTimeIso' => $serverTimeIso,
+                'currentServerTime' => $serverTimeIso,
                 'hasExtraTime' => $examSession->extra_time_minutes > 0,
                 'extraTimeMinutes' => (int) $examSession->extra_time_minutes,
-                'remainingSeconds' => $isActive ? now()->diffInSeconds($examSession->adjustedCompletionTime, false) : 0,
-            ]);
+                'remainingSeconds' => $isActive ? max(0, (int) $serverTime->diffInSeconds($deadline, false)) : 0,
+            ])->header('Cache-Control', 'private, no-store');
         } catch (\Exception $e) {
             Log::error('Error checking exam timer status', [
                 'error' => $e->getMessage(),
-                'exam_session_id' => $request->exam_session_id,
+                'exam_session_id' => $session,
             ]);
 
             return response()->json([
                 'error' => 'Failed to check exam timer status',
-                'message' => $e->getMessage(),
             ], 500);
         }
     }
@@ -112,42 +145,37 @@ class ExamTimerController extends Controller
             'exam_session_id' => 'required|exists:exam_sessions,id',
         ]);
 
+        $examSession = ExamSession::findOrFail($request->exam_session_id);
+        abort_unless($request->user() && (int) $examSession->student_id === (int) $request->user()->id, 403);
+
         try {
-            $examSession = ExamSession::findOrFail($request->exam_session_id);
-
-            abort_unless($request->user() && (int) $examSession->student_id === (int) $request->user()->id, 403);
-
             // Check if the exam is actually expired
-            if ($examSession->adjustedCompletionTime->gt(now())) {
+            $deadline = $examSession->adjustedCompletionTime;
+            if (! $deadline || $deadline->gt(now())) {
                 return response()->json([
                     'error' => 'Cannot submit exam that is not expired',
                     'isActive' => true,
-                    'endTimeIso' => $examSession->adjustedCompletionTime->toIso8601String(),
+                    'endTimeIso' => $deadline?->toIso8601String(),
                 ], 400);
             }
 
-            // Use the same scoring engine as manual Livewire submissions.
-            $score = app(\App\Services\ResultsService::class)->calculateOnlineExamScore($examSession)['correct_answers'];
-            $responses = $examSession->responses;
-
-            // Update the session with completion info
-            $examSession->update([
-                'completed_at' => now(),
-                'score' => $score,
-                'auto_submitted' => true,
-            ]);
-
-            Log::info('Exam auto-submitted via API due to time expiration', [
-                'session_id' => $examSession->id,
-                'score' => $score,
-                'responses_count' => $responses->count(),
-                'completion_time' => now()->toDateTimeString(),
-            ]);
+            // Reuse the atomic finalizer. The legacy endpoint must never
+            // rewrite completion time or grade after a receipt exists.
+            $receipt = app(ExamSubmission::class)->expire($examSession->id);
+            if (! $receipt) {
+                $examSession->refresh();
+                if ($examSession->completed_at && $examSession->completed_at->lte(now())) {
+                    return response()->json(['success' => true, 'message' => 'Examination was already submitted.',
+                        'submittedAt' => $examSession->completed_at->toIso8601String(), 'historical' => true]);
+                }
+                return response()->json(['success' => false, 'message' => 'Examination finalization is not available.'], 409);
+            }
 
             return response()->json([
                 'success' => true,
                 'message' => 'Exam submitted successfully',
-                'submittedAt' => now()->toIso8601String(),
+                'submittedAt' => Carbon::parse($receipt->submitted_at)->toIso8601String(),
+                'reference' => $receipt->reference,
             ]);
         } catch (\Exception $e) {
             Log::error('Error auto-submitting exam', [
@@ -157,7 +185,6 @@ class ExamTimerController extends Controller
 
             return response()->json([
                 'error' => 'Failed to submit exam',
-                'message' => $e->getMessage(),
             ], 500);
         }
     }

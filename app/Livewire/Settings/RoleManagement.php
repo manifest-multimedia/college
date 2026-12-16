@@ -228,10 +228,10 @@ class RoleManagement extends Component
                 }
 
                 // Check if this is a system role
-                if (in_array($role->name, ['Super Admin', 'Administrator', 'System'])) {
+                if (in_array(strtolower($role->name), ['super admin', 'administrator', 'admin', 'system']) || $role->users()->lockForUpdate()->exists()) {
                     // Allow updating permissions but not the name for system roles
                     if ($role->name !== $this->name) {
-                        session()->flash('error', 'System role names cannot be changed.');
+                        session()->flash('error', 'Protected or assigned role names cannot be changed.');
 
                         return;
                     }
@@ -244,7 +244,7 @@ class RoleManagement extends Component
                 $role->save();
 
                 // Sync permissions
-                $permissions = \Spatie\Permission\Models\Permission::where('guard_name', $role->guard_name)->whereIn('id', $this->selectedPermissions)->get();
+                $permissions = \Spatie\Permission\Models\Permission::where('guard_name', $role->guard_name)->whereIn('id', $this->selectedPermissions)->orderBy('id')->lockForUpdate()->get();
                 if ($permissions->count() !== count(array_unique($this->selectedPermissions))) {
                     throw new \DomainException('Invalid permission selection.');
                 }
@@ -261,7 +261,7 @@ class RoleManagement extends Component
                 ]);
 
                 // Assign permissions
-                $permissions = \Spatie\Permission\Models\Permission::where('guard_name', $role->guard_name)->whereIn('id', $this->selectedPermissions)->get();
+                $permissions = \Spatie\Permission\Models\Permission::where('guard_name', $role->guard_name)->whereIn('id', $this->selectedPermissions)->orderBy('id')->lockForUpdate()->get();
                 if ($permissions->count() !== count(array_unique($this->selectedPermissions))) {
                     throw new \DomainException('Invalid permission selection.');
                 }
@@ -297,7 +297,7 @@ class RoleManagement extends Component
             \Illuminate\Support\Facades\DB::transaction(function () {
                 $role = Role::query()->lockForUpdate()->findOrFail($this->roleId);
                 app(\App\Services\Authorization\AdminBoundary::class)->assertRole(auth()->user(), $role, $role->name, []);
-                if (in_array($role->name, ['Super Admin', 'Administrator', 'Student', 'Lecturer', 'System']) || $role->users()->lockForUpdate()->exists()) {
+                if (in_array(strtolower($role->name), ['super admin', 'administrator', 'admin', 'student', 'lecturer', 'system']) || $role->users()->lockForUpdate()->exists()) {
                     throw new \DomainException('Protected or assigned role.');
                 }
                 $before = ['name'=>$role->name, 'permissions'=>$role->permissions()->orderBy('name')->pluck('name')->all()];

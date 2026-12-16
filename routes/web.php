@@ -255,6 +255,10 @@ Route::middleware([
         Route::get('/exams/generate-password', [App\Http\Controllers\ExamController::class, 'generatePassword'])->name('exams.generate-password');
         Route::post('/exams/validate-form', [App\Http\Controllers\ExamController::class, 'validateForm'])->name('exams.validate-form');
 
+        Route::get('/exam-integrity/{examId}', [\App\Http\Controllers\Exams\ExamCohortIntegrityController::class, 'show'])->whereNumber('examId')->name('exams.integrity.show');
+        Route::get('/exam-integrity/{examId}/export', [\App\Http\Controllers\Exams\ExamCohortIntegrityController::class, 'export'])->whereNumber('examId')->name('exams.integrity.export');
+        Route::get('/exam-monitoring/{examId}', \App\Http\Controllers\Exams\ExamLiveMonitorController::class)->whereNumber('examId')->name('exams.monitor');
+
         // Wildcard route - MUST be after specific /exams/* routes
         Route::get('/exams/{exam}', \App\Livewire\ExamDetail::class)->name('exams.show');
 
@@ -956,6 +960,15 @@ Route::get('/exams/{slug}/{student_id}', function ($slug, $student_id) {
 })->where('slug', '(?!results).*')->name('exams'); // Exclude 'results' from matching
 
 Route::get('/student/online-exam-results/{session}', [\App\Http\Controllers\Student\OnlineExamResultsController::class, 'show'])->middleware('auth:sanctum')->name('student.online-exam-results.show');
+
+Route::post('/exam-sessions/{session}/answers', \App\Http\Controllers\Exams\ExamAnswerSyncController::class)
+    ->whereNumber('session')->name('exam-sessions.answers');
+Route::post('/exam-sessions/{session}/timer-status', [\App\Http\Controllers\Api\ExamTimerController::class, 'checkBrowserStatus'])
+    ->whereNumber('session')->name('exam-sessions.timer-status');
+Route::post('/exam-sessions/{session}/submit', \App\Http\Controllers\Exams\ExamSubmissionController::class)
+    ->whereNumber('session')->name('exam-sessions.submit');
+Route::get('/exam-sessions/{session}/recovery', \App\Http\Controllers\Exams\ExamRecoveryController::class)
+    ->whereNumber('session')->name('exam-sessions.recovery');
 
 Route::get('/take-exam', function () {
     return view('frontend.take-exam');

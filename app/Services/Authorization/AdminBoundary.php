@@ -7,13 +7,13 @@ use Spatie\Permission\Models\Role;
 
 final class AdminBoundary
 {
-    private const RANKS = ['Administrator' => 1, 'Super Admin' => 2, 'System' => 3];
+    private const RANKS = ['administrator' => 1, 'admin' => 1, 'super admin' => 2, 'system' => 3];
 
     private function rank(iterable $names): int
     {
         $rank = 0;
         foreach ($names as $name) {
-            $rank = max($rank, self::RANKS[$name] ?? 0);
+            $rank = max($rank, self::RANKS[strtolower(trim((string)$name))] ?? 0);
         }
         return $rank;
     }

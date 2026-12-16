@@ -2,7 +2,10 @@
 
 namespace App\Livewire\Settings;
 
+use App\Services\Authorization\PermissionDefinition;
+use App\Services\Authorization\StaleAccessEdit;
 use Illuminate\Support\Facades\Log;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Livewire\WithPagination;
 use Spatie\Permission\Models\Permission;
@@ -22,7 +25,17 @@ class PermissionsManagement extends Component
     public $categoryFilter = '';
 
     // Form properties for add/edit permission
+    #[Locked]
     public $permissionId = null;
+
+    #[Locked]
+    public ?string $definitionSnapshot = null;
+
+    #[Locked]
+    public ?int $deleteId = null;
+
+    #[Locked]
+    public ?string $deleteSnapshot = null;
 
     public $name;
 
@@ -34,8 +47,10 @@ class PermissionsManagement extends Component
 
     public $isOpen = false;
 
+    #[Locked]
     public $editMode = false;
 
+    #[Locked]
     public $viewMode = false;
 
     protected $listeners = [
@@ -49,7 +64,7 @@ class PermissionsManagement extends Component
         'name' => 'required|string|max:100',
         'description' => 'nullable|string|max:255',
         'category' => 'required|string|max:50',
-        'guardName' => 'required|string|max:50',
+        'guardName' => 'required|in:web,api',
     ];
 
     public function updated($propertyName)
@@ -79,6 +94,10 @@ class PermissionsManagement extends Component
 
     public function openModal($mode = 'add')
     {
+        abort_unless(auth()->user()?->hasRole('System'),403);
+        abort_unless($mode === 'add',403);
+        $this->permissionId = null;
+        $this->definitionSnapshot = null;
         $this->resetValidation();
         $this->reset(['name', 'description', 'category', 'guardName']);
 
@@ -103,6 +122,7 @@ class PermissionsManagement extends Component
 
     public function closeModal()
     {
+        $this->definitionSnapshot = null;
         $this->isOpen = false;
         $this->reset(['permissionId', 'name', 'description', 'category', 'guardName', 'editMode', 'viewMode']);
 
@@ -112,6 +132,7 @@ class PermissionsManagement extends Component
 
     public function editPermission($id)
     {
+        abort_unless(auth()->user()?->hasRole('System'),403);
         try {
             // Load the permission
             $permission = Permission::findOrFail($id);
@@ -124,6 +145,7 @@ class PermissionsManagement extends Component
 
             // Set component properties
             $this->permissionId = $permission->id;
+            $this->definitionSnapshot = app(PermissionDefinition::class)->fingerprint($permission);
             $this->name = $permission->name;
             $this->description = $permission->description ?? '';
             $this->category = $category;
@@ -155,6 +177,7 @@ class PermissionsManagement extends Component
 
     public function viewPermission($id)
     {
+        abort_unless(auth()->user()?->hasAnyRole(['System','Super Admin','Administrator']),403);
         try {
             // Load the permission
             $permission = Permission::findOrFail($id);
@@ -167,6 +190,7 @@ class PermissionsManagement extends Component
 
             // Set component properties
             $this->permissionId = $permission->id;
+            $this->definitionSnapshot = null;
             $this->name = $permission->name;
             $this->description = $permission->description ?? '';
             $this->category = $category;
@@ -198,10 +222,9 @@ class PermissionsManagement extends Component
 
     public function savePermission()
     {
-        // Skip validation in view mode
-        if (! $this->viewMode) {
-            $this->validate();
-        }
+        abort_unless(auth()->user()?->hasRole('System'),403);
+        abort_if($this->viewMode,403);
+        $this->validate();
 
         try {
             // Format permission name to include category (e.g., users.create)
@@ -226,29 +249,13 @@ class PermissionsManagement extends Component
                 'guard_name' => $this->guardName,
             ];
 
-            if ($this->editMode) {
-                $permission = Permission::findOrFail($this->permissionId);
-
-                // Check if the permission is in use and if name is changed
-                if ($permission->name !== $this->name && $permission->roles()->count() > 0) {
-                    session()->flash('warning', 'Permission name updated. Note that this permission is assigned to '.$permission->roles()->count().' roles.');
-                }
-
-                $permission->update($permissionData);
-                session()->flash('success', 'Permission updated successfully.');
-            } else {
-                // Check if permission with this name already exists
-                if (Permission::where('name', $this->name)->exists()) {
-                    session()->flash('error', 'A permission with this name already exists.');
-
-                    return;
-                }
-
-                Permission::create($permissionData);
-                session()->flash('success', 'Permission created successfully.');
-            }
-
+            app(PermissionDefinition::class)->save(auth()->user(), $this->editMode ? (int) $this->permissionId : null, $permissionData, $this->definitionSnapshot);
+            session()->flash('success', $this->editMode ? 'Permission updated successfully.' : 'Permission created successfully.');
             $this->closeModal();
+        } catch (StaleAccessEdit $e) {
+            session()->flash('error', 'Permission changed since you opened this editor. Close and reopen it before saving.');
+        } catch (\DomainException $e) {
+            session()->flash('error', $e->getMessage());
         } catch (\Exception $e) {
             Log::error('Error saving permission: '.$e->getMessage());
             session()->flash('error', 'Failed to save permission. Please try again later.');
@@ -257,27 +264,30 @@ class PermissionsManagement extends Component
 
     public function confirmDelete($id)
     {
-        $this->permissionId = $id;
+        abort_unless(auth()->user()?->hasRole('System'),403);
+        $permission = Permission::findOrFail($id);
+        $this->deleteId = $permission->id;
+        $this->deleteSnapshot = app(PermissionDefinition::class)->fingerprint($permission);
         $this->dispatch('showDeleteConfirmation');
     }
 
     public function deletePermission()
     {
+        abort_unless(auth()->user()?->hasRole('System'),403);
+        abort_unless($this->deleteId,403);
         try {
-            $permission = Permission::findOrFail($this->permissionId);
-
-            // Check if permission is assigned to any roles
-            if ($permission->roles()->count() > 0) {
-                session()->flash('error', 'Permission cannot be deleted because it is assigned to '.$permission->roles()->count().' roles.');
-
-                return;
-            }
-
-            $permission->delete();
+            app(PermissionDefinition::class)->delete(auth()->user(),$this->deleteId,$this->deleteSnapshot);
             session()->flash('success', 'Permission deleted successfully.');
+        } catch (StaleAccessEdit $e) {
+            session()->flash('error', 'Permission changed. Review it again before deleting.');
+        } catch (\DomainException $e) {
+            session()->flash('error', $e->getMessage());
         } catch (\Exception $e) {
             Log::error('Error deleting permission: '.$e->getMessage());
             session()->flash('error', 'Failed to delete permission. Please try again later.');
+        } finally {
+            $this->deleteId = null;
+            $this->deleteSnapshot = null;
         }
     }
 
@@ -316,8 +326,10 @@ class PermissionsManagement extends Component
 
     public function render()
     {
+        abort_unless(auth()->user()?->hasAnyRole(['System','Super Admin','Administrator']),403);
         // Get permissions with optional filtering
         $permissions = Permission::query()
+            ->withCount(['roles','users'])
             ->when($this->search, function ($query) {
                 // Only search in the name field since description may not exist
                 return $query->where('name', 'like', '%'.$this->search.'%');
@@ -330,7 +342,7 @@ class PermissionsManagement extends Component
                         ->orWhere('name', 'like', strtolower($categoryPattern));
                 });
             })
-            ->orderBy($this->sortField, $this->sortDirection)
+            ->orderBy(in_array($this->sortField,['name','guard_name'],true) ? $this->sortField : 'name', $this->sortDirection === 'desc' ? 'desc' : 'asc')
             ->paginate(10);
 
         // Group permissions by category for display

@@ -347,6 +347,124 @@ class AuthorizationIntegrityTest extends TestCase
         } finally { DB::rollBack(); }
     }
 
+    public function test_permission_definitions_are_system_only_and_preserve_role_and_direct_grants(): void
+    {
+        DB::beginTransaction();
+        try {
+            $system = User::factory()->create();
+            $system->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            $admin = User::factory()->create();
+            $admin->assignRole(Role::firstOrCreate(['name'=>'Administrator','guard_name'=>'web']));
+            $target = User::factory()->create();
+            $role = Role::create(['name'=>'Synthetic definition holder','guard_name'=>'web']);
+            $direct = Permission::create(['name'=>'synthetic.direct','guard_name'=>'web']);
+            $inRole = Permission::create(['name'=>'synthetic.in-role','guard_name'=>'web']);
+            $target->givePermissionTo($direct);
+            $role->givePermissionTo($inRole);
+
+            $this->actingAs($admin);
+            \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)
+                ->assertSee('Permission definitions are read-only')->call('editPermission',$direct->id)->assertForbidden();
+            \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)->call('confirmDelete',$direct->id)->assertForbidden();
+            \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)->call('savePermission')->assertForbidden();
+
+            $this->actingAs($system);
+            foreach ([$direct,$inRole] as $permission) {
+                \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)
+                    ->call('editPermission',$permission->id)->set('name','synthetic.renamed')->call('savePermission');
+                $this->assertSame($permission->name,$permission->fresh()->name);
+                \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)
+                    ->call('editPermission',$permission->id)->set('guardName','api')->call('savePermission');
+                $this->assertSame('web',$permission->fresh()->guard_name);
+                \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)
+                    ->call('confirmDelete',$permission->id)->call('deletePermission');
+                $this->assertNotNull($permission->fresh());
+                $this->assertSame(0,DB::table('permission_definition_change_logs')->where('permission_id',$permission->id)->count());
+            }
+            $this->assertTrue($target->fresh()->hasDirectPermission($direct));
+            $this->assertTrue($role->fresh()->hasPermissionTo($inRole));
+        } finally { DB::rollBack(); }
+    }
+
+    public function test_permission_definition_create_edit_and_delete_are_audited_and_stale_editors_rejected(): void
+    {
+        DB::beginTransaction();
+        try {
+            $system = User::factory()->create();
+            $system->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
+            $this->actingAs($system);
+            \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)
+                ->call('openModal')->set('category','Synthetic')->set('name','synthetic.audit-definition')->set('description','Initial')->call('savePermission');
+            $permission = Permission::where('name','synthetic.audit-definition')->firstOrFail();
+            $a = \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)->call('editPermission',$permission->id);
+            $b = \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)->call('editPermission',$permission->id);
+            $delete = \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)->call('confirmDelete',$permission->id);
+            $a->set('description','Updated')->call('savePermission');
+            $b->set('description','Stale')->call('savePermission');
+            $delete->call('deletePermission');
+            $this->assertSame('Updated',$permission->fresh()->description);
+            $this->assertSame(2,DB::table('permission_definition_change_logs')->where('permission_id',$permission->id)->where('actor_id',$system->id)->count());
+            \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)->call('confirmDelete',$permission->id)->call('deletePermission');
+            $this->assertNull($permission->fresh());
+            $this->assertSame(3,DB::table('permission_definition_change_logs')->where('permission_id',$permission->id)->where('actor_id',$system->id)->count());
+            $this->get(route('settings.authorization-audit',['type'=>'permission','target'=>$permission->id]))->assertOk()->assertSee('synthetic.audit-definition');
+        } finally { DB::rollBack(); }
+    }
+
+    public function test_last_system_account_cannot_be_removed_by_an_access_update(): void
+    {
+        DB::beginTransaction();
+        try {
+            $role = Role::firstOrCreate(['name'=>'System','guard_name'=>'web']);
+            // Fixture is isolated and rolled back; force the one-System-account case.
+            DB::table('model_has_roles')->where('role_id',$role->id)->delete();
+            $first = User::factory()->create(); $first->assignRole($role);
+            $access = app(UserAccess::class);
+            try { $access->update($first,[],[],$first->id); $this->fail('Last System account removed'); }
+            catch (\DomainException) { $this->addToAssertionCount(1); }
+            $this->assertTrue($first->fresh()->hasRole($role));
+            $this->assertSame(0,DB::table('authorization_change_logs')->where('user_id',$first->id)->count());
+            $second = User::factory()->create(); $second->assignRole($role);
+            $access->update($first,[],[],$second->id);
+            $this->assertFalse($first->fresh()->hasRole($role));
+            $this->assertTrue($second->fresh()->hasRole($role));
+        } finally { DB::rollBack(); }
+    }
+
+    public function test_student_credential_reset_and_import_preserve_revocation(): void
+    {
+        DB::beginTransaction();
+        try {
+            $role = Role::firstOrCreate(['name'=>'Student','guard_name'=>'web']);
+            $permission = Permission::firstOrCreate(['name'=>'Synthetic credential permission','guard_name'=>'web']);
+            $user = User::factory()->create(['email'=>'synthetic-reset@example.test']);
+            app(UserAccess::class)->update($user, [$role->id], [$permission->id], null);
+            app(UserAccess::class)->update($user, [], [$permission->id], null, 'Explicit revocation');
+            $student = \App\Models\Student::withoutEvents(fn () => \App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Reset','email'=>$user->email,'student_id'=>'SYNTH/RESET/001','user_id'=>$user->id,'status'=>'active']));
+            $bridge = new class extends \App\Services\AuthCentralSyncBridgeService {
+                public function syncStudent(\App\Models\Student $student, string $plainPassword): array {
+                    return ['success'=>false, 'action'=>'skipped'];
+                }
+            };
+            $reset = new \App\Services\PasswordResetManagementService(null, $bridge);
+            $this->assertTrue($reset->resetStudent($student, ['custom_password'=>'Synthetic-reset-123','channel'=>'none'])['success']);
+            $this->assertTrue(\Illuminate\Support\Facades\Hash::check('Synthetic-reset-123', $user->fresh()->password));
+            $importer = new class(1, 1) extends \App\Imports\StudentImporter {
+                public function provision(\App\Models\Student $student): void { $this->provisionStudentAccount($student); }
+            };
+            $importer->provision($student);
+            app(UserAccess::class)->provisionNewStudent($user->fresh());
+            $this->assertCount(0, $user->fresh()->roles);
+            $this->assertTrue($user->fresh()->hasDirectPermission($permission));
+            $this->assertSame(2, DB::table('authorization_change_logs')->where('user_id',$user->id)->count());
+
+            $newStudent = \App\Models\Student::withoutEvents(fn () => \App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'New','email'=>'synthetic-new-import@example.test','student_id'=>'SYNTH/IMPORT/001','status'=>'active']));
+            $importer->provision($newStudent);
+            $this->assertTrue($newStudent->fresh()->user->hasRole($role));
+            $this->assertDatabaseHas('authorization_change_logs',['user_id'=>$newStudent->fresh()->user_id,'reason'=>'Initial student account provisioning']);
+        } finally { DB::rollBack(); }
+    }
+
     public function test_http_sso_callback_preserves_revocation_and_rejects_external_redirect(): void
     {
         DB::beginTransaction();

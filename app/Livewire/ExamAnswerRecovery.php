@@ -5,6 +5,7 @@ namespace App\Livewire;
 use App\Services\Exams\AnswerRecoveryDecision;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 
@@ -15,6 +16,9 @@ class ExamAnswerRecovery extends Component
     public array $selected = [];
     public string $reason = '';
     public ?int $requestId = null;
+
+    #[Url(as: 'session')]
+    public string $sessionFilter = '';
 
     private function authorizeReview(): void
     {
@@ -54,6 +58,7 @@ class ExamAnswerRecovery extends Component
             ->join('exam_sessions as s', 's.id', '=', 'r.exam_session_id')
             ->join('exams as e', 'e.id', '=', 's.exam_id')
             ->leftJoin('exam_answer_recovery_decisions as d', 'd.request_id', '=', 'r.id')
+            ->when($this->sessionFilter !== '', fn ($query) => $query->where('r.exam_session_id', ctype_digit($this->sessionFilter) ? (int) $this->sessionFilter : 0))
             ->select('r.*', 'e.title as exam_title', 'd.decision')
             ->orderByDesc('r.id')->paginate(20);
         $students = \App\Models\Student::whereIn('user_id', $requests->pluck('student_id')->unique())->get()->keyBy('user_id');

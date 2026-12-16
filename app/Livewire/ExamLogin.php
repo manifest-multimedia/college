@@ -8,6 +8,7 @@ use App\Models\ExamSession;
 use App\Models\Student;
 use App\Models\User;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Livewire\Component;
 
@@ -84,8 +85,14 @@ class ExamLogin extends Component
 
         // Hard cut-off: prevent login outside of exam availability period or if completed
         if ($exam->status === 'completed' || ($exam->end_date && now()->isAfter($exam->end_date))) {
+            // A closed examination may only be reconciled by a candidate with
+            // an existing attempt; never create a new session or show its paper.
+            $user = User::where('email', $student->email)->first();
+            $existing = $user ? ExamSession::where('exam_id', $exam->id)->where('student_id', $user->id)->first() : null;
+            if ($existing && $this->canReconcile($existing)) {
+                return $this->openRecovery($existing, $student);
+            }
             session()->flash('error', 'The scheduled time for this examination has ended.');
-
             return;
         }
 
@@ -130,15 +137,15 @@ class ExamLogin extends Component
             $sessionToken = Str::random(40);
             $deviceInfo = $this->getDeviceInfo();
 
-            // Store device token in session for validation during exam
-            session(['exam_session_token' => $sessionToken]);
-
             // Check if there's an existing active exam session
             $existingSession = ExamSession::where('exam_id', $exam->id)
                 ->where('student_id', $user->id)
                 ->first();
 
             if ($existingSession) {
+                if ($this->canReconcile($existingSession)) {
+                    return $this->openRecovery($existingSession, $student);
+                }
                 // Check if this session is being accessed from another device
                 if ($existingSession->isBeingAccessedFromDifferentDevice($sessionToken, $deviceInfo)) {
                     Log::warning('Attempt to access exam from multiple devices detected', [
@@ -167,25 +174,33 @@ class ExamLogin extends Component
                     $existingSession->updateDeviceAccess($sessionToken, $deviceInfo);
                 }
                 // If the adjusted completion time is in the past, the session has expired
-                elseif ($existingSession->adjustedCompletionTime->isPast()) {
+                elseif ($existingSession->adjustedCompletionTime?->isPast()) {
                     Log::info('Existing session found but expired', [
                         'session_id' => $existingSession->id,
                         'student_id' => $student->student_id,
                         'expired_at' => $existingSession->adjustedCompletionTime,
                     ]);
 
-                    // Auto-complete the expired session if it wasn't completed
-                    if (! $existingSession->completed_at) {
-                        $existingSession->update([
-                            'completed_at' => now(),
-                            'auto_submitted' => true,
-                        ]);
-                    }
+                    // The server scheduler finalizes expired sessions under a
+                    // row lock and calculates the score. Never mark completion
+                    // here without scoring the persisted responses.
+                    $existingSession->updateDeviceAccess($sessionToken, $deviceInfo);
                 } else {
                     // Update device access info for this session
                     $existingSession->updateDeviceAccess($sessionToken, $deviceInfo);
                 }
             }
+
+            // Scope browser authorization to this candidate and examination.
+            session()->regenerate();
+            session([
+                'exam_session_token' => $sessionToken,
+                \App\Services\Exams\ExamBrowserAccess::GRANT => [
+                    'exam_id' => (int) $exam->id,
+                    'student_id' => (int) $student->id,
+                    'user_id' => (int) $user->id,
+                ],
+            ]);
 
             return redirect()->route('exams', [
                 'slug' => $exam->slug,
@@ -200,5 +215,30 @@ class ExamLogin extends Component
 
             session()->flash('error', 'An error occurred. Please try again or contact support.');
         }
+    }
+
+    private function canReconcile(ExamSession $session): bool
+    {
+        return $session->started_at && ($session->completed_at?->lte(now()) || $session->adjusted_completion_time?->lte(now()))
+            && ! DB::table('exam_session_resume_requests')->where('exam_session_id', $session->id)->whereNull('activated_at')->exists();
+    }
+
+    private function openRecovery(ExamSession $session, Student $student)
+    {
+        $token = Str::random(40);
+        DB::transaction(function () use ($session, $token) {
+            $locked = ExamSession::query()->lockForUpdate()->findOrFail($session->id);
+            abort_unless($this->canReconcile($locked), 409);
+            $locked->updateDeviceAccess($token, $this->getDeviceInfo());
+        }, 3);
+        session()->regenerate();
+        session([
+            'exam_session_token' => $token,
+            \App\Services\Exams\ExamBrowserAccess::GRANT => [
+                'exam_id' => (int) $session->exam_id, 'student_id' => (int) $student->id,
+                'user_id' => (int) $session->student_id, 'recovery_only' => true,
+            ],
+        ]);
+        return redirect()->route('exam-sessions.recovery', ['session' => $session->id]);
     }
 }

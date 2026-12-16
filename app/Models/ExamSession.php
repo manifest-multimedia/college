@@ -36,6 +36,7 @@ class ExamSession extends Model
         'resume_deadline_at' => 'datetime',
         'resume_base_extra_minutes' => 'integer',
         'last_activity' => 'datetime',
+        'last_answer_sync_at' => 'datetime',
         'score' => 'integer',
         'extra_time_minutes' => 'integer',
         'auto_submitted' => 'boolean',

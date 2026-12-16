@@ -1,6 +1,9 @@
 <div>
     <h2 class="mb-3">Answer Recovery</h2>
     <p class="text-muted">Unverified late answer evidence. Approve only after investigating the incident. Existing responses cannot be overwritten.</p>
+    @if($sessionFilter !== '')
+        <div class="d-flex align-items-center gap-3 mb-3"><span class="badge badge-light-primary">Session #{{ $sessionFilter }}</span><a href="{{ route('exams.answer-recovery') }}">Show all recovery requests</a></div>
+    @endif
     @if(session('message')) <div class="alert alert-success">{{ session('message') }}</div> @endif
     <div class="table-responsive">
         <table class="table table-striped">
@@ -22,9 +25,9 @@
                 <thead><tr><th>Approve</th><th>Question</th><th>Saved answers</th><th>Recovered answer</th></tr></thead>
                 <tbody>
                 @foreach($answers as $id => $option)
-                    <tr><td><input type="checkbox" wire:model="selected" value="{{ $id }}" aria-label="Approve question {{ $id }}" @disabled($decision || $saved->has($id))></td>
+                    <tr><td><input type="checkbox" wire:model="selected" value="{{ $id }}" aria-label="Approve question {{ $id }}" @disabled($decision || $saved->has($id) || $option === null)></td>
                         <td>{{ strip_tags($questions->get($id)->question_text ?? 'Unavailable') }}</td>
-                        <td>{{ $saved->get($id, collect())->map(fn($r) => strip_tags($options->get($r->selected_option ?? $r->option_id)->option_text ?? 'Unavailable saved option'))->implode('; ') ?: 'None' }}</td><td>{{ strip_tags($options->get($option)->option_text ?? ('Option #' . $option)) }}</td></tr>
+                        <td>{{ $saved->get($id, collect())->map(fn($r) => strip_tags($options->get($r->selected_option ?? $r->option_id)->option_text ?? 'Unavailable saved option'))->implode('; ') ?: 'None' }}</td><td>{{ $option === null ? 'Browser reports answer cleared — investigation only' : strip_tags($options->get($option)->option_text ?? ('Option #' . $option)) }}</td></tr>
                 @endforeach
                 </tbody>
             </table></div>

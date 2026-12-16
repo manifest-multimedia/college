@@ -37,6 +37,8 @@ class DeferredExamSessionRestorationTest extends TestCase
             $table->increments('id');
             $table->string('status');
             $table->integer('duration');
+            $table->dateTime('start_date')->nullable();
+            $table->integer('questions_per_session')->default(0);
             $table->dateTime('end_date')->nullable();
         });
         $schema->create('exam_sessions', function (Blueprint $table) {
@@ -80,6 +82,21 @@ class DeferredExamSessionRestorationTest extends TestCase
             $table->integer('exam_session_id');
             $table->integer('question_id');
         });
+        $schema->create('exam_submission_receipts', function (Blueprint $table) {
+            $table->increments('id');
+            $table->string('reference')->unique();
+            $table->integer('exam_session_id');
+            $table->dateTime('submitted_at');
+            $table->boolean('automatic');
+            $table->integer('answer_revision');
+            $table->integer('assigned_count');
+            $table->integer('saved_count');
+            $table->integer('score_at_submission');
+            $table->integer('invalid_response_count');
+            $table->text('saved_answers');
+            $table->string('saved_hash');
+            $table->dateTime('browser_confirmed_at')->nullable();
+        });
         DB::table('exams')->insert([
             'id' => 1, 'status' => 'active', 'duration' => 100,
             'end_date' => now()->addHours(3),
@@ -91,6 +108,34 @@ class DeferredExamSessionRestorationTest extends TestCase
         ]);
         DB::table('responses')->insert(['exam_session_id' => 1, 'question_id' => 10, 'selected_option' => '50']);
         DB::table('exam_session_questions')->insert(['exam_session_id' => 1, 'question_id' => 10]);
+    }
+
+    public function test_scheduler_finalizes_only_expired_started_sessions_and_is_idempotent(): void
+    {
+        DB::table('exams')->update(['start_date' => now()->subHours(4)]);
+        $base = ['exam_id' => 1, 'student_id' => 5, 'started_at' => now()->subHours(2)];
+        DB::table('exam_sessions')->insert($base + ['id' => 2]);
+        DB::table('exam_sessions')->insert($base + ['id' => 3, 'extra_time_minutes' => 60]);
+        DB::table('exam_sessions')->insert($base + ['id' => 4, 'resume_deadline_at' => now()->addMinutes(20)]);
+        DB::table('exam_sessions')->insert($base + ['id' => 5]);
+        (new DeferredExamSessionRestoration)->schedule(5, 40, 'Awaiting approved student restoration');
+        $command = new \App\Console\Commands\UpdateExamStatuses;
+        $command->setOutput(new \Illuminate\Console\OutputStyle(
+            new \Symfony\Component\Console\Input\ArrayInput([]),
+            new \Symfony\Component\Console\Output\BufferedOutput
+        ));
+        $this->assertSame(0, $command->handle());
+        $submitted = ExamSession::findOrFail(2);
+        $this->assertTrue($submitted->auto_submitted);
+        $this->assertNotNull($submitted->completed_at);
+        $this->assertSame(0, $submitted->score);
+        foreach ([3, 4, 5] as $id) {
+            $this->assertNull(ExamSession::findOrFail($id)->completed_at);
+        }
+        $this->assertSame(1, ExamSession::findOrFail(1)->score);
+        $this->assertSame(0, $command->handle());
+        $this->assertEquals($submitted->completed_at, $submitted->fresh()->completed_at);
+        $this->assertSame('active', DB::table('exams')->value('status'));
     }
 
     private function setReviewer(bool $authorized): void
