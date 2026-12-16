@@ -342,6 +342,9 @@
    <!-- Active Participants Section-->
     
         <div class="mb-5 mb-xl-10">
+            <div class="d-flex justify-content-end mb-3">
+                <a class="btn btn-primary" href="{{ route('exams.monitor', $exam->id) }}">Live examination monitoring</a>
+            </div>
             @livewire('active-exam-sessions', ['exam' => $exam, 'expectedParticipants' => $expectedParticipants ?? 0], key('active-sessions-'.$exam->id))
         </div>
     <!-- Edit Modal -->

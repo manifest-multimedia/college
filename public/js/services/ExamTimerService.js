@@ -28,6 +28,8 @@ class ExamTimerService {
         // Callbacks
         this.submitCallback = config.submitCallback || null;
         this.extraTimeCallback = config.extraTimeCallback || null;
+        this.progressProvider = typeof config.progressProvider === 'function' ? config.progressProvider : null;
+        this.legacyStatusEndpoint = '/api/exam-timer/status';
 
         // Settings
         this.syncInterval = config.syncInterval || 45000;
@@ -286,7 +288,9 @@ class ExamTimerService {
         this.syncController = controller;
         const timeout = controller ? setTimeout(() => controller.abort(), this.requestTimeout) : null;
         try {
-            const response = await fetch(this.endpoints.checkStatus, {
+            let progress = null;
+            try { progress = this.progressProvider?.() || null; } catch (_) { /* advisory only */ }
+            const options = {
                 method: 'POST',
                 ...(controller ? { signal: controller.signal } : {}),
                 headers: {
@@ -294,8 +298,16 @@ class ExamTimerService {
                     'Accept': 'application/json',
                     'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content')
                 },
-                body: JSON.stringify({ exam_session_id: this.examSessionId })
-            });
+                body: JSON.stringify({ exam_session_id: this.examSessionId, ...(progress ? { progress } : {}) })
+            };
+            let response = await fetch(this.endpoints.checkStatus, options);
+            // If the optional web-session route is unavailable or the CSRF
+            // session has expired, preserve legacy timer status for this page.
+            if ([401, 403, 404, 419].includes(response.status) && this.endpoints.checkStatus !== this.legacyStatusEndpoint && this.progressProvider) {
+                this.endpoints.checkStatus = this.legacyStatusEndpoint;
+                this.progressProvider = null;
+                response = await fetch(this.legacyStatusEndpoint, {...options, body: JSON.stringify({exam_session_id: this.examSessionId})});
+            }
 
             if (!response.ok) throw new Error('Sync failed');
 

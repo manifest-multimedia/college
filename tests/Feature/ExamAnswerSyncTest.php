@@ -21,6 +21,7 @@ class ExamAnswerSyncTest extends TestCase
         DB::purge('sqlite');
         Schema::create('exams', function (Blueprint $table) {
             $table->increments('id');
+            $table->integer('user_id')->default(90);
             $table->string('status');
             $table->string('password')->nullable();
             $table->string('slug')->nullable();
@@ -41,6 +42,9 @@ class ExamAnswerSyncTest extends TestCase
             $table->integer('score')->nullable();
             $table->boolean('auto_submitted')->default(false);
             $table->integer('extra_time_minutes')->default(0);
+            $table->dateTime('restored_at')->nullable();
+            $table->dateTime('resume_deadline_at')->nullable();
+            $table->integer('resume_base_extra_minutes')->nullable();
             $table->string('session_token');
             $table->text('device_info')->nullable();
             $table->dateTime('last_activity')->nullable();
@@ -48,6 +52,7 @@ class ExamAnswerSyncTest extends TestCase
         });
         // Exercise the actual migration, not a hand-copied receipt schema.
         (require database_path('migrations/2026_12_15_090000_add_answer_sync_receipts_to_exam_sessions.php'))->up();
+        (require database_path('migrations/2026_12_16_110000_add_exam_live_monitoring.php'))->up();
         (require database_path('migrations/2026_12_15_100000_create_exam_submission_receipts.php'))->up();
         (require database_path('migrations/2026_12_14_150000_create_exam_answer_recovery_requests.php'))->up();
         Schema::create('exam_session_resume_requests', function (Blueprint $table) {
@@ -117,6 +122,162 @@ class ExamAnswerSyncTest extends TestCase
     private function sync(int $revision, array $answers, int $session = 1)
     {
         return $this->postJson(route('exam-sessions.answers', ['session'=>$session]), ['revision'=>$revision, 'answers'=>$answers]);
+    }
+
+    private function heartbeat(array $overrides = [], int $session = 1)
+    {
+        return $this->postJson(route('exam-sessions.timer-status',['session'=>$session]), ['progress'=>$overrides + [
+            'answered_count'=>2,'pending_count'=>1,'revision'=>0,'sync_status'=>'error','storage_unavailable'=>false,
+        ]]);
+    }
+
+    private function monitorFixture(): void
+    {
+        Schema::create('users', function (Blueprint $t) {$t->increments('id');$t->string('name');});
+        Schema::create('students', function (Blueprint $t) {$t->increments('id');$t->integer('user_id')->nullable();$t->string('student_id');});
+        DB::table('users')->insert([['id'=>10,'name'=>'Test Candidate'],['id'=>11,'name'=>'Other Candidate']]);
+        DB::table('students')->insert(['user_id'=>10,'student_id'=>'TEST-001']);
+        DB::table('exams')->where('id',1)->update(['title'=>'Test monitoring']);
+        DB::table('exam_session_questions')->insert(['exam_session_id'=>2,'question_id'=>1,'display_order'=>1]);
+    }
+
+    private function liveReport(string $filter = 'all', string $search = '', int $page = 1): array
+    {
+        return app(\App\Services\Exams\ExamLiveMonitor::class)->inspect(\App\Models\Exam::withoutEvents(fn()=>\App\Models\Exam::findOrFail(1)), $filter, $search, $page);
+    }
+
+    public function test_optional_heartbeat_only_accepts_current_grant_and_writes_one_compact_record(): void
+    {
+        $this->heartbeat()->assertOk();
+        $this->grant('old-token')->heartbeat()->assertOk();
+        $this->grant()->heartbeat([],2)->assertOk();
+        $this->postJson('/api/exam-timer/status',['exam_session_id'=>1,'progress'=>['answered_count'=>999]])->assertOk();
+        $this->assertSame(0,DB::table('exam_live_progress')->count());
+        $this->heartbeat(['pending_count'=>-1])->assertOk();
+        $this->assertSame(0,DB::table('exam_live_progress')->count());
+        DB::enableQueryLog();
+        $this->heartbeat(['answers'=>[1=>2]])->assertOk()->assertJsonPath('isActive',true);
+        $queries = DB::getQueryLog(); DB::disableQueryLog();
+        $writes = array_values(array_filter($queries,fn($q)=>!str_starts_with(strtolower($q['query']),'select')));
+        $this->assertCount(1,$writes);
+        $this->assertStringContainsString('exam_live_progress',$writes[0]['query']);
+        $record = DB::table('exam_live_progress')->first();
+        $this->assertSame(2,(int)$record->answered_count);
+        $this->assertSame(1,(int)$record->pending_count);
+        $this->assertNotSame('test-browser',$record->attempt_hash);
+        $this->assertObjectNotHasProperty('answers',$record);
+        $this->assertSame(0,DB::table('responses')->count());
+        $this->assertNull(DB::table('exam_sessions')->find(1)->last_activity);
+        $this->heartbeat(['answered_count'=>1])->assertOk();
+        $this->assertSame(1,DB::table('exam_live_progress')->count());
+        $this->assertSame(1,(int)DB::table('exam_live_progress')->value('answered_count'));
+        $this->withSession([ExamBrowserAccess::GRANT=>['exam_id'=>1,'user_id'=>10,'recovery_only'=>true]])->heartbeat(['answered_count'=>9])->assertOk();
+        $this->assertSame(1,(int)DB::table('exam_live_progress')->value('answered_count'));
+    }
+
+    public function test_unavailable_monitoring_store_does_not_interrupt_timer_or_grade(): void
+    {
+        Schema::drop('exam_live_progress');
+        $this->grant()->heartbeat()->assertOk()->assertJsonPath('isActive',true);
+        $this->assertNull(DB::table('exam_sessions')->find(1)->completed_at);
+        $this->sync(1,[1=>1])->assertOk();
+        $this->assertSame(1,DB::table('responses')->count());
+    }
+
+    public function test_restricted_devices_cannot_send_telemetry_without_approval_and_timer_still_runs(): void
+    {
+        DB::table('exams')->update(['device_access_mode'=>'registered_devices_only']);
+        $this->withCredentials();
+        $this->grant()->heartbeat()->assertOk();
+        $this->assertSame(0,DB::table('exam_live_progress')->count());
+        DB::table('exam_devices')->insert(['public_id'=>'lab-pc','device_type'=>'desktop','status'=>'active','token_hash'=>hash('sha256','approved-secret')]);
+        $this->withCookie(RegisteredExamDeviceService::COOKIE,'lab-pc.approved-secret')->heartbeat()->assertOk();
+        $this->assertSame(1,DB::table('exam_live_progress')->count());
+        $this->assertNull(DB::table('exam_devices')->value('last_seen_at'));
+    }
+
+    public function test_last_successful_answer_sync_timestamp_does_not_advance_on_replayed_acknowledgement(): void
+    {
+        $this->grant()->sync(1,[1=>1])->assertOk();
+        $stamp = DB::table('exam_sessions')->find(1)->last_answer_sync_at;
+        $this->assertNotNull($stamp);
+        $this->travel(15)->seconds();
+        $this->sync(1,[1=>1])->assertOk();
+        $this->heartbeat()->assertOk();
+        $this->assertSame($stamp,DB::table('exam_sessions')->find(1)->last_answer_sync_at);
+        $this->sync(2,[2=>3])->assertOk();
+        $this->assertNotSame($stamp,DB::table('exam_sessions')->find(1)->last_answer_sync_at);
+    }
+
+    public function test_monitor_distinguishes_fresh_pending_stale_missing_and_rotated_attempts(): void
+    {
+        $this->monitorFixture();
+        $this->grant()->sync(1,[1=>1])->assertOk();
+        $this->heartbeat(['revision'=>1])->assertOk();
+        $report = $this->liveReport();
+        $row = $report['sessions']->first();
+        $this->assertSame(1,$row['saved']); $this->assertSame(2,(int)$row['browser_answered']);
+        $this->assertTrue($row['pending']); $this->assertTrue($row['attention']);
+        $this->assertSame(1,$report['counts']['unknown']);
+        $this->assertSame(1,$report['counts']['pending']);
+        $this->heartbeat(['revision'=>1,'sync_status'=>'syncing'])->assertOk();
+        $this->assertFalse($this->liveReport()['sessions']->first()['attention']);
+        $this->travel(3)->minutes();
+        $this->assertSame([1],$this->liveReport('stale')['sessions']->pluck('session_id')->all());
+        $this->assertFalse($this->liveReport()['sessions']->first()['pending']);
+        DB::table('exam_sessions')->where('id',1)->update(['session_token'=>'rotated']);
+        $this->assertTrue($this->liveReport()['sessions']->first()['unknown']);
+        $this->assertSame(0,$this->liveReport()['counts']['stale']);
+        $this->assertSame(2,$this->liveReport()['counts']['unknown']);
+    }
+
+    public function test_submission_monitor_uses_current_receipt_and_distinguishes_overdue_or_restoration_waiting(): void
+    {
+        $this->monitorFixture();
+        $this->grant()->sync(1,[1=>1])->assertOk();
+        $this->submit(1,[1=>1,2=>null],[])->assertOk();
+        $row = $this->liveReport('submitted')['sessions']->first();
+        $this->assertTrue($row['verified']);
+        $this->assertFalse($row['unconfirmed']);
+        $this->assertNull($row['seen']);
+        DB::table('exam_sessions')->where('id',2)->update(['started_at'=>now()->subMinutes(62)]);
+        $this->assertSame(1,$this->liveReport()['counts']['overdue']);
+        DB::table('exam_session_resume_requests')->insert(['exam_session_id'=>1,'activated_at'=>null]);
+        $this->assertSame(1,$this->liveReport()['counts']['waiting']);
+        $this->assertSame(0,$this->liveReport()['counts']['verified']);
+    }
+
+    public function test_monitor_is_authorized_and_renders_without_token_or_answer_contents(): void
+    {
+        $this->monitorFixture();
+        $this->withoutMiddleware();
+        $user = new class extends \App\Models\User { public function hasAnyRole(...$roles): bool { return false; } };
+        $user->forceFill(['id'=>91]); $this->actingAs($user);
+        $this->get(route('exams.monitor',1))->assertForbidden();
+        $user->forceFill(['id'=>90]); $this->actingAs($user);
+        \Livewire\Livewire::test(\App\Livewire\ExamLiveMonitoring::class,['examId'=>1])
+            ->assertSee('Test monitoring')->assertSee('TEST-001')->assertDontSee('test-browser')
+            ->set('filter','unknown')->assertSee('Test Candidate')->set('autoRefresh',false)->assertSee('Paused');
+    }
+
+    public function test_monitor_scans_500_full_papers_using_batched_read_only_aggregates(): void
+    {
+        $this->monitorFixture();
+        DB::table('exam_session_questions')->delete();
+        for ($id=1;$id<=500;$id++) {
+            if ($id>2) DB::table('exam_sessions')->insert(['id'=>$id,'exam_id'=>1,'student_id'=>10,'session_token'=>'test-browser','started_at'=>now()->subMinute()]);
+            $user = $id===2 ? 11 : 10;
+            DB::table('exam_session_questions')->insert(array_map(fn($q)=>['exam_session_id'=>$id,'question_id'=>$q,'display_order'=>$q],range(1,120)));
+            DB::table('responses')->insert(array_map(fn($q)=>['exam_session_id'=>$id,'student_id'=>$user,'question_id'=>$q,'selected_option'=>(string)$q],range(1,120)));
+        }
+        DB::enableQueryLog();
+        $report=$this->liveReport('active','',20);
+        $queries=DB::getQueryLog();DB::disableQueryLog();
+        $this->assertSame(500,$report['counts']['all']);$this->assertSame(500,$report['counts']['active']);
+        $this->assertSame([120],$report['sessions']->pluck('saved')->unique()->values()->all());
+        $this->assertSame(range(476,500),$report['sessions']->pluck('session_id')->all());
+        $this->assertLessThan(35,count($queries));
+        foreach($queries as $query) $this->assertStringStartsWith('select',strtolower($query['query']));
     }
 
     public function test_browser_grant_and_current_token_are_required(): void

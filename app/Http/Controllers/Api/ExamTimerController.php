@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Exam;
 use App\Models\ExamSession;
 use App\Services\Exams\ExamSubmission;
+use App\Services\Exams\ExamLiveProgress;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -22,12 +23,22 @@ class ExamTimerController extends Controller
         $request->validate([
             'exam_session_id' => 'required|integer|min:1',
         ]);
+        return $this->status($request, (int) $request->exam_session_id);
+    }
+
+    public function checkBrowserStatus(Request $request, int $session)
+    {
+        return $this->status($request, $session, true);
+    }
+
+    private function status(Request $request, int $session, bool $collectProgress = false)
+    {
 
         try {
-            // A heartbeat is read-only. Avoid the Exam retrieved observer, which
+            // The legacy status check is read-only. Avoid the Exam retrieved observer, which
             // can recheck the question bank or write schedule status on each poll.
             // The scheduler and examination login still manage exam transitions.
-            $examSession = Exam::withoutEvents(fn () => ExamSession::with('exam')->find($request->exam_session_id));
+            $examSession = Exam::withoutEvents(fn () => ExamSession::with('exam')->find($session));
             if (! $examSession) {
                 return response()->json(['message' => 'Invalid examination session.', 'errors' => ['exam_session_id' => ['Invalid examination session.']]], 422);
             }
@@ -39,6 +50,16 @@ class ExamTimerController extends Controller
             $serverTime = now();
             $isActive = $deadline->gt($serverTime);
             $serverTimeIso = $serverTime->toIso8601String();
+
+            if ($collectProgress) {
+                try {
+                    app(ExamLiveProgress::class)->record($request, $examSession);
+                } catch (\Throwable $e) {
+                    // Optional monitoring must never interrupt authoritative
+                    // timer checks; avoid a burst of log writes during outages.
+                    if (random_int(1, 100) === 1) Log::warning('Exam live progress unavailable', ['exception' => get_class($e)]);
+                }
+            }
 
             return response()->json([
                 'isActive' => $isActive,
@@ -52,7 +73,7 @@ class ExamTimerController extends Controller
         } catch (\Exception $e) {
             Log::error('Error checking exam timer status', [
                 'error' => $e->getMessage(),
-                'exam_session_id' => $request->exam_session_id,
+                'exam_session_id' => $session,
             ]);
 
             return response()->json([

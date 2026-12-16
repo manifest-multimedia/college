@@ -7,7 +7,8 @@
     'isRestored' => false,
     'debug' => false,
     'deferSubmission' => false,
-    'preview' => false
+    'preview' => false,
+    'monitorProgress' => false
 ])
 
 <div {{ $attributes->merge(['class' => 'exam-timer']) }}>
@@ -142,6 +143,14 @@ document.addEventListener('DOMContentLoaded', function() {
         hasExtraTime: {{ $hasExtraTime ? 'true' : 'false' }},
         extraTimeMinutes: {{ $extraTimeMinutes }},
         preview: @js($preview),
+        @if($monitorProgress && !$preview)
+        endpoints: {checkStatus: @js(route('exam-sessions.timer-status', ['session'=>$examSessionId]))},
+        progressProvider: () => {
+            const detail = {progress: null};
+            window.dispatchEvent(new CustomEvent('exam-progress-request', {detail}));
+            return detail.progress;
+        },
+        @endif
         debug: {{ $debug ? 'true' : 'false' }},
         debugElementId: 'timer-debug',
         submitCallback: function() {

@@ -62,6 +62,27 @@ test('initial and normal polling are staggered instead of synchronized', async (
     assert.equal(h.calls[1].time-h.calls[0].time,52500);
 });
 
+test('progress travels on the existing jittered status requests without a separate heartbeat', async () => {
+    const h=harness({config:{endpoints:{checkStatus:'/exam-sessions/17/timer-status'},progressProvider:()=>({answered_count:120,pending_count:55,revision:4,sync_status:'pending',storage_unavailable:false})}});
+    await h.advance(60000);
+    assert.equal(h.calls.length,2);
+    for (const call of h.calls) {
+        assert.equal(call.url,'/exam-sessions/17/timer-status');
+        assert.equal(JSON.parse(call.options.body).progress.pending_count,55);
+    }
+});
+
+test('optional monitoring fallback preserves legacy timer status and does not send progress again', async () => {
+    const h=harness({config:{endpoints:{checkStatus:'/exam-sessions/17/timer-status'},progressProvider:()=>({pending_count:1})},
+        respond:({calls,reply})=>Promise.resolve(calls.length===1?reply({status:419}):reply())});
+    await h.advance(60000);
+    assert.equal(h.calls.length,3);
+    assert.equal(h.calls[1].url,'/api/exam-timer/status');
+    assert.deepEqual(JSON.parse(h.calls[1].options.body),{exam_session_id:17});
+    assert.equal(h.calls[2].url,'/api/exam-timer/status');
+    assert.equal(JSON.parse(h.calls[2].options.body).progress,undefined);
+});
+
 test('one outstanding expiry check is shared across every countdown tick and only one submission fires', async () => {
     let resolve;
     const h=harness({endMs:1000,respond:({reply})=>new Promise(r=>{resolve=()=>r(reply());})});
