@@ -1,6 +1,9 @@
 <div>
     <h2 class="mb-3">Answer Recovery</h2>
     <p class="text-muted">Unverified late answer evidence. Approve only after investigating the incident. Existing responses cannot be overwritten.</p>
+    @if($sessionFilter !== '')
+        <div class="d-flex align-items-center gap-3 mb-3"><span class="badge badge-light-primary">Session #{{ $sessionFilter }}</span><a href="{{ route('exams.answer-recovery') }}">Show all recovery requests</a></div>
+    @endif
     @if(session('message')) <div class="alert alert-success">{{ session('message') }}</div> @endif
     <div class="table-responsive">
         <table class="table table-striped">
