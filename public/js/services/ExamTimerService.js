@@ -182,6 +182,7 @@ class ExamTimerService {
             return;
         }
         this.expiryPending = true;
+        window.dispatchEvent?.(new CustomEvent('exam-timer-awaiting-confirmation'));
         this.log('Timer expired locally. Waiting for authoritative server status.');
         // The existing in-flight request can confirm expiry. On failure, respect
         // its backoff instead of allowing every one-second tick to restart it.
@@ -202,6 +203,15 @@ class ExamTimerService {
             // The V2 submission workflow owns delivery/recovery of final answers.
             this.submitCallback();
         }
+    }
+
+    // Extra time may be granted between status confirmation and submission.
+    // Only the server's explicit rejection may restart a confirmed timer.
+    resumeAfterRejectedExpiration() {
+        if (this.preview || !this.hasSubmitted) return;
+        this.hasSubmitted = false;
+        this.start();
+        this.startSync();
     }
 
     jitter(maximum) {
@@ -250,7 +260,12 @@ class ExamTimerService {
             this.expiryPending = false;
             // Only a successful, validated server response can confirm expiry.
             if (data.isActive === false) this.confirmExpiration();
-            else this.applyStatus(data);
+            else {
+                this.applyStatus(data);
+                if (Date.parse(this.endTimeIso) > this.clock.now()) {
+                    window.dispatchEvent?.(new CustomEvent('exam-timer-active'));
+                }
+            }
             return data;
         }).catch(() => {
             if (this.isTimerRunning) {

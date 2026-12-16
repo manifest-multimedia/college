@@ -4,8 +4,8 @@ namespace App\Console\Commands;
 
 use App\Models\Exam;
 use App\Models\ExamSession;
-use App\Services\ResultsService;
-use Illuminate\Support\Facades\DB;
+use App\Services\Exams\ExamSubmission;
+use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 
@@ -51,23 +51,25 @@ class UpdateExamStatuses extends Command
             }
         }
 
-        // Reconcile sessions even when a model retrieval already closed the exam.
+        // Finalize individual expired sessions independently of the exam closing time.
+        $failed = 0;
         ExamSession::whereNull('completed_at')
-            ->whereHas('exam', fn ($query) => $query->where('status', 'completed'))
-            ->select('id')->chunkById(100, function ($sessions) use ($now) {
+            ->whereNotNull('started_at')
+            ->whereHas('exam', fn ($query) => $query->whereIn('status', ['active', 'completed']))
+            ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('exam_session_resume_requests')
+                ->whereColumn('exam_session_id', 'exam_sessions.id')->whereNull('activated_at'))
+            ->chunkById(100, function ($sessions) use (&$failed, $now) {
+                Exam::withoutEvents(fn () => $sessions->load('exam'));
                 foreach ($sessions as $session) {
-                    DB::transaction(function () use ($session, $now) {
-                        $locked = ExamSession::query()->lockForUpdate()->find($session->id);
-                        if (! $locked || $locked->completed_at || ! $locked->adjusted_completion_time
-                            || $now->lt($locked->adjusted_completion_time)) {
-                            return;
-                        }
-                        $locked->update([
-                            'completed_at' => $now,
-                            'auto_submitted' => true,
-                            'score' => app(ResultsService::class)->calculateOnlineExamScore($locked)['correct_answers'],
-                        ]);
-                    }, 3);
+                    // Do not acquire row locks on candidates who still have time.
+                    $deadline = $session->adjusted_completion_time;
+                    if (! $deadline || $now->lt($deadline)) continue;
+                    try {
+                        app(ExamSubmission::class)->expire($session->id);
+                    } catch (\Throwable $e) {
+                        $failed++;
+                        Log::error('Expired exam session could not be finalized', ['exam_session_id' => $session->id, 'error' => $e->getMessage()]);
+                    }
                 }
             });
 
@@ -77,7 +79,8 @@ class UpdateExamStatuses extends Command
             $this->info('No exam status updates required.');
         }
 
-        return Command::SUCCESS;
+        if ($failed) $this->error("{$failed} examination session(s) require finalization retry.");
+        return $failed ? Command::FAILURE : Command::SUCCESS;
     }
 
     /**
@@ -101,6 +104,12 @@ class UpdateExamStatuses extends Command
 
         if ($isWithinTimeWindow) {
             return $exam->status === 'active' || $exam->hasSufficientUniqueQuestions() ? 'active' : 'upcoming';
+        }
+
+        // An explicitly activated examination without a scheduled start time
+        // must remain eligible for per-candidate deadline reconciliation.
+        if (! $exam->start_date && $exam->status === 'active') {
+            return 'active';
         }
 
         return 'upcoming';

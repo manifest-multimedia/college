@@ -1,4 +1,4 @@
-<div class="container my-5" x-data="examV2Manager()" x-init="initExam()" x-on:exam-v2-time-expired.window="submitWithSync(true)">
+<div class="container my-5" x-data="examV2Manager()" x-init="initExam()" x-on:exam-v2-time-expired.window="submitWithSync(true)" x-on:exam-timer-awaiting-confirmation.window="awaitingExpiryConfirmation = true" x-on:exam-timer-active.window="awaitingExpiryConfirmation = false">
     @php
         $isPreview = $isPreview ?? false;
         $readOnlyMode = $readOnlyMode ?? false;
@@ -54,7 +54,7 @@
                                     
                                 // For restored sessions, calculate actual restoration time (excluding catch-up time)
                                 $actualRestorationTime = $extraTime;
-                                if ($examSession->resume_deadline_at && $examSession->restored_at) {
+                                if (($examSession->resume_deadline_at ?? null) && $examSession->restored_at) {
                                     $actualRestorationTime = max(0, (int) ceil($examSession->restored_at->diffInSeconds($examSession->resume_deadline_at) / 60));
                                     $actualRestorationTime += $extraTime - ($examSession->resume_base_extra_minutes ?? 0);
                                 } elseif (($examSession->is_restored ?? false) && $examSession->restored_at && $examSession->started_at) {
@@ -75,7 +75,7 @@
                                 @if (!$readOnlyMode)
                                     <!-- Timer Component -->
                                     <x-exam.timer :examSessionId="$examSession->id" 
-                                        :startedAt="($examSession->resume_deadline_at && $examSession->restored_at ? $examSession->restored_at : $examSession->started_at)->toIso8601String()"
+                                        :startedAt="(($examSession->resume_deadline_at ?? null) && $examSession->restored_at ? $examSession->restored_at : $examSession->started_at)->toIso8601String()"
                                         :completedAt="$adjustedCompletionTime->toIso8601String()"
                                         :hasExtraTime="$examSession->extra_time_minutes > 0"
                                         :extraTimeMinutes="$examSession->extra_time_minutes ?? 0" 
@@ -137,6 +137,7 @@
                                                     class="btn btn-outline-warning flag-button"
                                                     style="padding: 0.25rem 0.5rem; font-size: 0.75rem;"
                                                     :class="{ 'active': flaggedQuestions.includes({{ $question['id'] }}) }"
+                                                    :disabled="!writable || submitting || expired || awaitingExpiryConfirmation || !!finalRequest"
                                                     @click="toggleFlag({{ $question['id'] }})"
                                                     title="Flag for review">
                                                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-flag" viewBox="0 0 16 16">
@@ -149,7 +150,7 @@
                                                     style="padding: 0.25rem 0.5rem; font-size: 0.75rem;"
                                                     @click="confirmClearResponse({{ $question['id'] }})"
                                                     title="Clear response"
-                                                    :disabled="!responses[{{ $question['id'] }}]">
+                                                    :disabled="!responses[{{ $question['id'] }}] || submitting || expired || awaitingExpiryConfirmation || !!finalRequest">
                                                     <i class="bi bi-x-circle" style="font-size: 14px;"></i>
                                                     <span class="ms-1">Clear</span>
                                                 </button>
@@ -173,6 +174,8 @@
                                                         name="responses[{{ $question['id'] }}]"
                                                         value="{{ $option['id'] }}"
                                                         @change="handleAnswerChange({{ $question['id'] }}, {{ $option['id'] }})"
+                                                        x-bind:checked="Number(responses[{{ $question['id'] }}]) === {{ $option['id'] }}"
+                                                        x-bind:disabled="!writable || submitting || expired || awaitingExpiryConfirmation || !!finalRequest"
                                                         @if (($question['selected_answer'] ?? null) == $option['id']) checked @endif
                                                         @if ($readOnlyMode) disabled @endif>
                                                     <span style="font-size: 16px;">{{ $option['option_text'] }}</span>
@@ -189,14 +192,20 @@
                 <!-- Submit Button -->
                 <div class="mt-4 d-flex justify-content-center align-items-center;" style="width:100%">
                     @if ($readOnlyMode)
+                        <div class="d-flex flex-column gap-2 w-100">
+                        @if($readOnlyReason === 'completed')
+                            <button type="button" class="btn btn-warning" x-show="pendingSyncCount || retryBatch || finalRequest" x-cloak x-on:click="submitWithSync(true)" :disabled="submitting">Reconcile pending answers with server</button>
+                        @endif
                         <a href="{{ route('take-exam') }}" class="btn btn-secondary w-100">
                             <i class="bi bi-box-arrow-left me-2"></i> Return to Exam Login
                         </a>
+                        </div>
                     @else
                     <div class="d-flex justify-content-center align-items-center w-50">
                         <button class="btn w-100 text-white fw-bold "  
                                 style="background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%); padding: 0.75rem 1.5rem; font-size: 1rem;"
                                 onclick="showV2SubmitConfirmation()" 
+                                x-bind:disabled="submitting || !writable"
                                 id="submitBtn">
                             <i class="bi bi-check-circle me-2"></i> Submit Exam
                         </button>
@@ -236,6 +245,21 @@
                             </div>
                         </div>
                     </div>
+                    @if (!$isPreview)
+                        <div class="d-flex justify-content-between align-items-center gap-2 mb-2" aria-live="polite">
+                            <span class="small fw-semibold text-success">Server saved: <span x-text="savedCount">{{ $answeredCount }}</span></span>
+                            <span class="small fw-semibold" :class="pendingSyncCount || retryBatch ? 'text-danger' : 'text-muted'">Pending changes: <span x-text="pendingSyncCount">0</span></span>
+                        </div>
+                        <div x-show="finalRequest" x-cloak class="alert alert-info py-2 px-2 small" role="status">
+                            Awaiting final submission receipt. Keep this page open; use Submit Exam again if confirmation is interrupted.
+                        </div>
+                        <div x-show="pendingSyncCount || retryBatch || syncStatus === 'error' || syncStatus === 'offline'" x-cloak
+                            class="alert alert-warning py-2 px-2 small" role="status">
+                            <span x-text="syncBlocked || !writable ? 'Unsaved changes need invigilator review. Do not close this page.' : (syncStatus === 'offline' ? 'Offline. Keep this page open until responses are saved.' : 'Saving responses. Do not close this page.')"></span>
+                        </div>
+                        <div x-show="storageUnavailable" x-cloak class="alert alert-danger py-2 px-2 small" role="status">Local recovery storage is unavailable. Keep this page open until the server confirms your answers.</div>
+                        <div x-show="submissionError" x-cloak class="alert alert-warning py-2 px-2 small" role="status" x-text="submissionError"></div>
+                    @endif
                     <div class="mb-2">
                         <div class="d-flex justify-content-between align-items-center mb-1">
                             <span class="small text-muted">Progress</span>
@@ -390,7 +414,7 @@
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
                         <i class="bi bi-x-circle me-2"></i>Cancel
                     </button>
-                    <button type="button" class="btn btn-success" x-on:click="submitWithSync()" id="confirmSubmitBtn">
+                    <button type="button" class="btn btn-success" x-on:click="submitWithSync()" x-bind:disabled="submitting || !writable" id="confirmSubmitBtn">
                         <i class="bi bi-check2-circle me-2"></i>Submit Exam
                     </button>
                 </div>
@@ -555,12 +579,37 @@
                 // State
                 responses: @js(collect($questions)->mapWithKeys(fn($q) => [$q['id'] => $q['selected_answer'] ?? null])->toArray()),
                 pendingSync: {},
+                savedCount: {{ $answeredCount }},
+                retryBatch: null,
+                finalRequest: null,
+                cachedSnapshot: null,
+                storageUnavailable: false,
+                submissionError: '',
+                syncFailures: 0,
+                submissionFailures: 0,
+                nextSyncAt: 0,
+                nextSubmissionAt: 0,
+                retryTimers: {},
+                syncRevision: @js((int) ($examSession->answer_sync_revision ?? 0)),
+                syncBlocked: false,
+                isPreview: @js($isPreview),
+                writable: @js(!$readOnlyMode),
+                completedReview: @js($readOnlyMode && ($readOnlyReason ?? null) === 'completed'),
+                attemptKey: @js(($examSession->restored_at ?? null)?->toIso8601String() ?? 'original'),
+                answerUrl: @js($isPreview ? null : route('exam-sessions.answers', ['session' => $examSession->id])),
+                submissionUrl: @js($isPreview ? null : route('exam-sessions.submit', ['session' => $examSession->id])),
+                loginUrl: @js(route('take-exam')),
+                csrfToken: @js(csrf_token()),
                 syncInFlight: false,
                 submitting: false,
                 expired: false,
+                awaitingExpiryConfirmation: false,
                 flaggedQuestions: @js($flaggedQuestions ?? []),
                 pendingFlags: {}, // {questionId: 'flag' or 'unflag'}
                 pendingFlagsCount: 0,
+                flagSyncInFlight: false,
+                flagFailures: 0,
+                nextFlagSyncAt: 0,
                 questionToClear: null, // Stores question ID for clear confirmation
                 syncInterval: null,
                 syncTimeout: null,
@@ -571,8 +620,7 @@
                 answeredCount: {{ $answeredCount }},
 
                 // Constants
-                SYNC_INTERVAL_MS: 30000, // 30 seconds
-                SYNC_THRESHOLD: 5, // Sync after 5 pending answers
+                SYNC_INTERVAL_MS: 5000, // Retry pending responses every five seconds
                 FLAG_SYNC_THRESHOLD: 3, // Sync flags after 3 pending operations
                 STORAGE_KEY: 'exam_v2_responses_{{ $examSession->id }}',
 
@@ -582,7 +630,8 @@
                         'synced': 'bg-success',
                         'syncing': 'bg-warning',
                         'offline': 'bg-danger',
-                        'error': 'bg-danger'
+                        'error': 'bg-danger',
+                        'pending': 'bg-warning'
                     };
                     return classes[this.syncStatus] || 'bg-secondary';
                 },
@@ -592,22 +641,31 @@
                         'synced': '✓ Synced',
                         'syncing': '⟳ Syncing...',
                         'offline': '⚠ Offline',
-                        'error': '✗ Error'
+                        'error': '✗ Error',
+                        'pending': 'Pending save'
                     };
                     return texts[this.syncStatus] || 'Unknown';
                 },
 
                 // Initialization
                 initExam() {
+                    this.awaitingExpiryConfirmation = !!window.examTimer?.expiryPending;
                     this.loadFromLocalStorage();
-                    if (this.expired) this.$nextTick(() => this.submitWithSync(true));
+                    if (this.writable) {
+                        if (this.expired || this.finalRequest) this.$nextTick(() => this.submitWithSync(this.expired));
+                        else if (this.pendingSyncCount > 0 || this.retryBatch) this.$nextTick(() => this.syncNow());
+                    } else if (this.completedReview && (this.pendingSyncCount || this.retryBatch || this.finalRequest)) {
+                        this.$nextTick(() => this.submitWithSync(true));
+                    }
                     this.updateAnsweredCount();
                     // Wait for DOM to be ready before updating tracker UI
                     this.$nextTick(() => {
                         this.initializeTrackerUI();
                     });
-                    this.setupAutoSync();
-                    this.setupOnlineDetection();
+                    if (this.writable) {
+                        this.setupAutoSync();
+                        this.setupOnlineDetection();
+                    }
                     
                     console.log('V2 Exam Manager initialized', {
                         responses: this.responses,
@@ -645,32 +703,48 @@
 
                 // Local Storage Management
                 loadFromLocalStorage() {
+                    if (this.isPreview) return;
                     try {
                         const stored = localStorage.getItem(this.STORAGE_KEY);
                         if (stored) {
                             const data = JSON.parse(stored);
+                            if ((data.attemptKey || 'original') !== this.attemptKey) {
+                                // Keep the previous attempt's local evidence without replaying it into a restored paper.
+                                localStorage.setItem(this.STORAGE_KEY + '_previous_' + (data.attemptKey || 'original'), stored);
+                                return;
+                            }
                             // Only load pending sync items, don't override backend responses
                             this.expired = data.expired === true;
                             this.pendingSync = data.pendingSync || {};
-                            Object.assign(this.responses, this.pendingSync);
+                            this.retryBatch = data.retryBatch || null;
+                            this.finalRequest = data.finalRequest || null;
+                            this.cachedSnapshot = data.responses || null;
+                            if (this.writable) Object.assign(this.responses, this.pendingSync);
                             this.pendingSyncCount = Object.keys(this.pendingSync).length;
+                            this.syncStatus = this.pendingSyncCount || this.retryBatch ? 'pending' : 'synced';
                             console.log('Loaded pendingSync from localStorage:', this.pendingSync);
                         }
                     } catch (error) {
+                        this.storageUnavailable = true;
                         console.error('Error loading from localStorage:', error);
                     }
                 },
 
                 saveToLocalStorage() {
+                    if (this.isPreview) return;
                     try {
                         const data = {
-                            responses: this.responses,
+                            responses: this.completedReview && this.cachedSnapshot ? this.cachedSnapshot : this.responses,
                             pendingSync: this.pendingSync,
+                            retryBatch: this.retryBatch,
+                            finalRequest: this.finalRequest,
+                            attemptKey: this.attemptKey,
                             expired: this.expired,
                             timestamp: new Date().toISOString()
                         };
                         localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
                     } catch (error) {
+                        this.storageUnavailable = true;
                         console.error('Error saving to localStorage:', error);
                     }
                 },
@@ -681,11 +755,12 @@
 
                 // Answer Management
                 handleAnswerChange(questionId, answerId) {
-                    if (this.expired || this.submitting) return;
+                    if (!this.writable || this.expired || this.awaitingExpiryConfirmation || this.submitting || this.finalRequest) return;
                     // Immediately update local state
                     this.responses[questionId] = answerId;
                     this.pendingSync[questionId] = answerId;
                     this.pendingSyncCount = Object.keys(this.pendingSync).length;
+                    this.syncStatus = this.isOnline ? 'pending' : 'offline';
                     
                     // Save to localStorage immediately
                     this.saveToLocalStorage();
@@ -696,11 +771,8 @@
                     
                     console.log('Answer changed:', { questionId, answerId, pendingCount: this.pendingSyncCount });
                     
-                    // Check if we should sync based on threshold
-                    if (this.pendingSyncCount >= this.SYNC_THRESHOLD) {
-                        console.log('Threshold reached, syncing now');
-                        this.syncNow();
-                    }
+                    // Persist immediately; an in-flight request retains newer selections.
+                    this.syncNow();
                 },
 
                 updateAnsweredCount() {
@@ -754,6 +826,7 @@
 
                 // Flag Management
                 async toggleFlag(questionId) {
+                    if (!this.writable || this.expired || this.awaitingExpiryConfirmation || this.submitting || this.finalRequest) return;
                     // Optimistic UI update
                     const isFlagged = this.flaggedQuestions.includes(questionId);
                     
@@ -777,28 +850,37 @@
                 },
 
                 async syncFlags() {
+                    if (this.flagSyncInFlight || !this.isOnline || this.expired || !this.writable || this.submitting || Date.now() < this.nextFlagSyncAt) return;
                     if (this.pendingFlagsCount === 0) {
                         console.log('No pending flags to sync');
                         return;
                     }
 
                     const flagsToSync = { ...this.pendingFlags };
+                    this.flagSyncInFlight = true;
                     console.log('Syncing flags:', flagsToSync);
                     
                     try {
                         const result = await @this.syncFlagsBatch(flagsToSync);
                         
-                        if (result.success) {
+                        if (result.success && result.synced_count === Object.keys(flagsToSync).length) {
                             console.log('Flags synced successfully', result);
                             
                             // Clear synced flags from pending
                             Object.keys(flagsToSync).forEach(questionId => {
-                                delete this.pendingFlags[questionId];
+                                if (this.pendingFlags[questionId] === flagsToSync[questionId]) delete this.pendingFlags[questionId];
                             });
                             
                             // CRITICAL FIX: Update flagged questions from server response (source of truth)
                             // Convert to integers to ensure proper comparison
                             this.flaggedQuestions = (result.flagged_questions || []).map(id => parseInt(id));
+                            for (const [id, action] of Object.entries(this.pendingFlags)) {
+                                const question = Number(id);
+                                this.flaggedQuestions = this.flaggedQuestions.filter(value => value !== question);
+                                if (action === 'flag') this.flaggedQuestions.push(question);
+                            }
+                            this.flagFailures = 0;
+                            this.nextFlagSyncAt = 0;
                             this.pendingFlagsCount = Object.keys(this.pendingFlags).length;
                             
                             console.log('Updated flaggedQuestions from server:', this.flaggedQuestions);
@@ -811,14 +893,13 @@
                                 }
                             });
                         } else {
-                            console.error('Flag sync failed:', result.error);
-                            // Rollback optimistic updates on error
-                            await this.reloadFlagsFromServer();
+                            throw new Error('Flag acknowledgement incomplete');
                         }
                     } catch (error) {
-                        console.error('Flag sync error:', error);
-                        // Rollback optimistic updates on error
-                        await this.reloadFlagsFromServer();
+                        this.flagFailures++;
+                        this.nextFlagSyncAt = Date.now() + Math.min(60000, 5000 * 2 ** Math.min(4, this.flagFailures - 1)) + Math.floor(Math.random() * 5000);
+                    } finally {
+                        this.flagSyncInFlight = false;
                     }
                 },
 
@@ -846,54 +927,65 @@
                 },
 
                 async clearResponse(questionId) {
-                    if (this.expired || this.submitting || this.syncInFlight) return;
-                    console.log('Clearing response for question:', questionId);
-                    
-                    try {
+                    if (!this.writable || this.expired || this.awaitingExpiryConfirmation || this.submitting || this.finalRequest) return;
+                    if (this.isPreview) {
                         const result = await @this.clearResponse(questionId);
-                        
-                        if (result.success) {
-                            // Update local state
-                            this.responses[questionId] = null;
-                            delete this.pendingSync[questionId];
-                            this.pendingSyncCount = Object.keys(this.pendingSync).length;
-                            
-                            // Save to localStorage
-                            this.saveToLocalStorage();
-                            
-                            // Update UI
-                            this.updateAnsweredCount();
-                            this.updateTrackerUI(questionId);
-                            
-                            // Uncheck radio button
-                            const radioInput = document.querySelector(`input[name="responses[${questionId}]"]:checked`);
-                            if (radioInput) {
-                                radioInput.checked = false;
-                            }
-                            
-                            console.log('Response cleared successfully', {
-                                was_synced: result.was_synced,
-                                pending_count: this.pendingSyncCount
-                            });
-                        } else {
-                            console.error('Failed to clear response:', result.message);
-                            alert('Failed to clear response: ' + (result.message || 'Unknown error'));
-                        }
-                    } catch (error) {
-                        console.error('Error clearing response:', error);
-                        alert('An error occurred while clearing the response');
+                        if (!result.success) return;
+                        this.responses[questionId] = null;
+                        delete this.pendingSync[questionId];
+                        this.pendingSyncCount = Object.keys(this.pendingSync).length;
+                    } else {
+                        // Clears use the same ordered, acknowledged queue as selections.
+                        this.responses[questionId] = null;
+                        this.pendingSync[questionId] = null;
+                        this.pendingSyncCount = Object.keys(this.pendingSync).length;
+                        this.syncStatus = this.isOnline ? 'pending' : 'offline';
+                        this.saveToLocalStorage();
                     }
+                    this.updateAnsweredCount();
+                    this.updateTrackerUI(questionId);
+                    const input = document.querySelector(`input[name="responses[${questionId}]"]:checked`);
+                    if (input) input.checked = false;
+                    if (!this.isPreview) this.syncNow();
                 },
 
                 // Sync Management
+                async requestJson(url, payload) {
+                    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                    const deadline = controller ? setTimeout(() => controller.abort(), 15000) : null;
+                    try {
+                        const response = await fetch(url, {
+                            method: 'POST', credentials: 'same-origin',
+                            ...(controller ? {signal: controller.signal} : {}),
+                            headers: {'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': this.csrfToken},
+                            body: JSON.stringify(payload)
+                        });
+                        const result = response.ok ? await response.json() : await response.json().catch(() => ({}));
+                        return {response, result};
+                    } finally {
+                        if (deadline !== null) clearTimeout(deadline);
+                    }
+                },
+
+                retryLater(kind) {
+                    const failures = kind === 'sync' ? ++this.syncFailures : ++this.submissionFailures;
+                    const delay = Math.min(60000, 5000 * 2 ** Math.min(failures - 1, 4)) + Math.floor(Math.random() * 5000);
+                    const next = kind === 'sync' ? 'nextSyncAt' : 'nextSubmissionAt';
+                    this[next] = Date.now() + delay;
+                    clearTimeout(this.retryTimers[kind]);
+                    this.retryTimers[kind] = setTimeout(() => {
+                        this.retryTimers[kind] = null;
+                        if (!this.isOnline) return;
+                        if (kind === 'sync') this.syncNow();
+                        else this.submitWithSync(this.expired);
+                    }, delay);
+                },
+
                 setupAutoSync() {
-                    // Sync every 30 seconds
+                    // Answers are sent immediately or by the jittered retry timeout.
+                    // Do not restart a failed request on each periodic tick.
                     this.syncInterval = setInterval(() => {
-                        if (this.isOnline) {
-                            if (this.pendingSyncCount > 0) {
-                                console.log('Auto-sync triggered for responses');
-                                this.syncNow();
-                            }
+                        if (this.isOnline && !this.submitting && !this.finalRequest) {
                             if (this.pendingFlagsCount > 0) {
                                 console.log('Auto-sync triggered for flags');
                                 this.syncFlags();
@@ -903,116 +995,141 @@
                 },
 
                 async submitWithSync(expired = false) {
+                    if (!this.writable && !this.completedReview) return;
                     if (expired) {
                         this.expired = true;
                         this.saveToLocalStorage();
                     }
-                    if (this.submitting) return;
+                    if (this.submitting || Date.now() < this.nextSubmissionAt) return;
                     expired = this.expired;
                     this.submitting = true;
+                    this.submissionError = '';
+                    let retryable = true;
                     const modal = bootstrap.Modal.getInstance(document.getElementById('v2SubmitConfirmModal'));
                     modal?.hide();
-                    const controls = Array.from(document.querySelectorAll('input[name^="responses["], #submitBtn, #confirmSubmitBtn')).filter(el => !el.disabled);
-                    controls.forEach(el => el.disabled = true);
                     try {
                         while (this.syncInFlight) await new Promise(resolve => setTimeout(resolve, 50));
-                        if (this.pendingSyncCount > 0) await this.syncNow();
-                        if (this.pendingSyncCount > 0) {
-                            if (!expired || !this.isOnline) throw new Error('Unsaved answers remain. Reconnect and try again.');
-                            const evidence = await @this.call('recordRecoveryEvidence', {...this.pendingSync});
-                            if (!evidence.success) throw new Error('Recovery evidence could not be recorded. Keep this page open and contact the administrator.');
-                            alert('Unsaved answers have been recorded for administrator review. They have not been graded.');
-                        }
-                        if (expired) {
-                            const result = await @this.call('examTimeExpired');
-                            if (!result.success) throw new Error(result.message || 'Automatic submission failed.');
-                        } else {
+                        if (this.isPreview) {
+                            while (this.pendingSyncCount && await this.syncNow(true)) {}
+                            if (this.pendingSyncCount) throw new Error('Preview answers remain unsaved.');
                             await @this.call('submitExam');
+                            return;
                         }
+                        if (!this.isOnline) throw new Error('You are offline. Keep this page open and reconnect to confirm submission.');
+                        if (!this.finalRequest) {
+                            // Resolve only a previously sent batch. Remaining changes are committed
+                            // together with the final grade and receipt by the submission endpoint.
+                            if (this.retryBatch && !expired && !await this.syncNow(true)) {
+                                retryable = !this.syncBlocked;
+                                throw new Error('An earlier save is not confirmed. Retry submission or contact your invigilator.');
+                            }
+                            this.finalRequest = {
+                                revision: this.syncRevision,
+                                automatic: expired,
+                                snapshot: {...this.responses, ...(this.completedReview ? this.cachedSnapshot : {}), ...this.pendingSync},
+                                changes: {...this.pendingSync}
+                            };
+                            this.saveToLocalStorage();
+                        }
+                        const {response, result: receipt} = await this.requestJson(this.submissionUrl, this.finalRequest);
+                        if (!response.ok || !receipt.success || typeof receipt.reference !== 'string' || !Number.isInteger(receipt.saved_count)) {
+                            retryable = response.ok || response.status === 429 || response.status >= 500;
+                            if (response.status === 409 && receipt.code === 'exam_not_expired') {
+                                // Server-authoritative extra time beats a stale browser timer.
+                                this.finalRequest = null;
+                                this.expired = false;
+                                this.saveToLocalStorage();
+                                window.examTimer?.resumeAfterRejectedExpiration();
+                            }
+                            throw new Error(receipt.message || 'Submission was not confirmed. Keep this page open and retry.');
+                        }
+                        this.savedCount = receipt.saved_count;
+                        this.writable = false;
+                        clearTimeout(this.retryTimers.submission);
+                        if (!receipt.review_required) {
+                            try { this.clearLocalStorage(); } catch (_) { /* Receipt is already committed. */ }
+                        }
+                        // The exam login page displays the persistent reference and any review warning.
+                        window.location.assign(this.loginUrl);
                     } catch (error) {
-                        alert(error.message || 'Submission failed. Please try again.');
+                        this.submissionError = error.message || 'Submission failed. Please try again.';
+                        if (retryable && this.isOnline && !this.isPreview) this.retryLater('submission');
                     } finally {
                         this.submitting = false;
-                        if (!this.expired) controls.forEach(el => el.disabled = false);
                     }
                 },
 
-                async syncNow() {
-                    if (this.pendingSyncCount === 0) {
-                        console.log('No pending changes to sync');
-                        return;
-                    }
-
+                async syncNow(duringSubmission = false) {
+                    if (!this.writable || this.syncBlocked || this.syncInFlight || this.finalRequest || (this.submitting && !duringSubmission)) return false;
+                    if (Date.now() < this.nextSyncAt) return false;
+                    if (!this.pendingSyncCount && !this.retryBatch) return true;
                     if (!this.isOnline) {
-                        console.log('Offline, cannot sync');
                         this.syncStatus = 'offline';
-                        return;
+                        return false;
                     }
 
-                    if (this.syncInFlight) return false;
                     this.syncInFlight = true;
                     this.syncStatus = 'syncing';
-                    
-                    // CRITICAL: Capture the questions we're about to sync BEFORE the async call
-                    // This prevents race conditions where user answers new questions during sync
-                    const questionsToSync = { ...this.pendingSync };
-                    const questionIdsToSync = Object.keys(questionsToSync);
-                    
-                    console.log('Starting sync for questions:', questionIdsToSync);
-                    
+
+                    // Persist the exact outstanding request before transmitting it.
+                    // A lost acknowledgement retries the same revision and payload,
+                    // even if the student has since changed the selected option.
+                    if (!this.retryBatch) {
+                        const entries = Object.entries(this.pendingSync).slice(0, 500);
+                        this.retryBatch = {
+                            revision: this.syncRevision + 1,
+                            answers: Object.fromEntries(entries)
+                        };
+                        this.saveToLocalStorage();
+                    }
+                    const batch = this.retryBatch;
+                    let acknowledged = false;
                     try {
-                        const result = await @this.syncResponsesBatch(questionsToSync);
-                        
-                        if (result.success && result.synced_count === questionIdsToSync.length) {
-                            console.log('Sync successful:', result);
-                            
-                            // Merge synced responses into main responses object
-                            // This ensures the UI keeps showing which questions are answered
-                            questionIdsToSync.forEach(questionId => {
-                                if (this.pendingSync[questionId] === questionsToSync[questionId]) {
-                                    this.responses[questionId] = questionsToSync[questionId];
-                                }
-                            });
-                            
-                            // Only remove the questions that were actually synced
-                            // This preserves any new questions answered during the sync
-                            questionIdsToSync.forEach(questionId => {
-                                if (this.pendingSync[questionId] === questionsToSync[questionId]) {
-                                    delete this.pendingSync[questionId];
-                                }
-                            });
-                            
-                            // Recalculate pending sync count
-                            this.pendingSyncCount = Object.keys(this.pendingSync).length;
-                            this.syncStatus = 'synced';
-                            this.lastSyncTime = new Date().toLocaleTimeString();
-                            
-                            console.log('After sync - remaining pending:', this.pendingSyncCount);
-                            
-                            // Update answered count
-                            this.updateAnsweredCount();
-                            
-                            // CRITICAL: Refresh tracker UI for ALL answered questions
-                            // Not just the ones synced in this batch
-                            Object.keys(this.responses).forEach(questionId => {
-                                if (this.responses[questionId] !== null && this.responses[questionId] !== undefined) {
-                                    this.updateTrackerUI(parseInt(questionId));
-                                }
-                            });
-                            
-                            // Save updated state to localStorage
-                            this.saveToLocalStorage();
+                        let result;
+                        if (this.isPreview) {
+                            result = await @this.syncResponsesBatch(batch.answers);
                         } else {
-                            throw new Error(result.error || 'Sync failed');
+                            const {response, result: acknowledgement} = await this.requestJson(this.answerUrl, batch);
+                            if (!response.ok) {
+                                if ([401, 403, 404, 409, 419, 422].includes(response.status)) this.syncBlocked = true;
+                                throw new Error('Response save was not acknowledged.');
+                            }
+                            result = acknowledgement;
+                            if (result.revision !== batch.revision || !Number.isInteger(result.saved_count)) {
+                                throw new Error('Invalid save acknowledgement.');
+                            }
                         }
+                        const ids = Object.keys(batch.answers);
+                        if (!result.success || result.synced_count !== ids.length) {
+                            throw new Error('Incomplete save acknowledgement.');
+                        }
+                        // Only clear unchanged values. Later selections stay queued.
+                        for (const id of ids) {
+                            if (this.pendingSync[id] === batch.answers[id]) delete this.pendingSync[id];
+                        }
+                        this.retryBatch = null;
+                        this.syncFailures = 0;
+                        this.nextSyncAt = 0;
+                        clearTimeout(this.retryTimers.sync);
+                        this.syncRevision = batch.revision;
+                        this.pendingSyncCount = Object.keys(this.pendingSync).length;
+                        this.savedCount = this.isPreview ? this.answeredCount : result.saved_count;
+                        this.syncStatus = this.pendingSyncCount ? 'pending' : 'synced';
+                        this.lastSyncTime = new Date().toLocaleTimeString();
+                        this.saveToLocalStorage();
+                        this.updateAnsweredCount();
+                        acknowledged = true;
+                        return true;
                     } catch (error) {
-                        console.error('Sync error:', error);
+                        console.error('Response synchronization failed');
                         this.syncStatus = 'error';
-                        
-                        // Retry after 5 seconds
-                        setTimeout(() => this.syncNow(), 5000);
+                        if (!this.syncBlocked && !this.isPreview) this.retryLater('sync');
+                        return false;
                     } finally {
                         this.syncInFlight = false;
+                        if (acknowledged && this.pendingSyncCount > 0 && !this.submitting && !this.expired && this.isOnline) {
+                            queueMicrotask(() => this.syncNow());
+                        }
                     }
                 },
 
@@ -1026,10 +1143,10 @@
                     window.addEventListener('online', () => {
                         console.log('Back online');
                         this.isOnline = true;
-                        if (this.expired) { this.submitWithSync(true); return; }
-                        this.syncStatus = 'synced';
-                        if (this.pendingSyncCount > 0) {
-                            this.syncNow();
+                        if (this.expired || this.finalRequest) { this.retryLater('submission'); return; }
+                        this.syncStatus = this.pendingSyncCount || this.retryBatch ? 'pending' : 'synced';
+                        if (this.pendingSyncCount > 0 || this.retryBatch) {
+                            this.retryLater('sync');
                         }
                     });
 

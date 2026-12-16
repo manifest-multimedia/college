@@ -946,6 +946,13 @@ Route::get('/exams/{slug}/{student_id}', function ($slug, $student_id) {
 
 Route::get('/student/online-exam-results/{session}', [\App\Http\Controllers\Student\OnlineExamResultsController::class, 'show'])->middleware('auth:sanctum')->name('student.online-exam-results.show');
 
+Route::post('/exam-sessions/{session}/answers', \App\Http\Controllers\Exams\ExamAnswerSyncController::class)
+    ->whereNumber('session')->name('exam-sessions.answers');
+Route::post('/exam-sessions/{session}/submit', \App\Http\Controllers\Exams\ExamSubmissionController::class)
+    ->whereNumber('session')->name('exam-sessions.submit');
+Route::get('/exam-sessions/{session}/recovery', \App\Http\Controllers\Exams\ExamRecoveryController::class)
+    ->whereNumber('session')->name('exam-sessions.recovery');
+
 Route::get('/take-exam', function () {
     return view('frontend.take-exam');
 })->name('take-exam');

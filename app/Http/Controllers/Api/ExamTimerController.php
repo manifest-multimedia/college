@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Exam;
 use App\Models\ExamSession;
+use App\Services\Exams\ExamSubmission;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -123,42 +124,37 @@ class ExamTimerController extends Controller
             'exam_session_id' => 'required|exists:exam_sessions,id',
         ]);
 
+        $examSession = ExamSession::findOrFail($request->exam_session_id);
+        abort_unless($request->user() && (int) $examSession->student_id === (int) $request->user()->id, 403);
+
         try {
-            $examSession = ExamSession::findOrFail($request->exam_session_id);
-
-            abort_unless($request->user() && (int) $examSession->student_id === (int) $request->user()->id, 403);
-
             // Check if the exam is actually expired
-            if ($examSession->adjustedCompletionTime->gt(now())) {
+            $deadline = $examSession->adjustedCompletionTime;
+            if (! $deadline || $deadline->gt(now())) {
                 return response()->json([
                     'error' => 'Cannot submit exam that is not expired',
                     'isActive' => true,
-                    'endTimeIso' => $examSession->adjustedCompletionTime->toIso8601String(),
+                    'endTimeIso' => $deadline?->toIso8601String(),
                 ], 400);
             }
 
-            // Use the same scoring engine as manual Livewire submissions.
-            $score = app(\App\Services\ResultsService::class)->calculateOnlineExamScore($examSession)['correct_answers'];
-            $responses = $examSession->responses;
-
-            // Update the session with completion info
-            $examSession->update([
-                'completed_at' => now(),
-                'score' => $score,
-                'auto_submitted' => true,
-            ]);
-
-            Log::info('Exam auto-submitted via API due to time expiration', [
-                'session_id' => $examSession->id,
-                'score' => $score,
-                'responses_count' => $responses->count(),
-                'completion_time' => now()->toDateTimeString(),
-            ]);
+            // Reuse the atomic finalizer. The legacy endpoint must never
+            // rewrite completion time or grade after a receipt exists.
+            $receipt = app(ExamSubmission::class)->expire($examSession->id);
+            if (! $receipt) {
+                $examSession->refresh();
+                if ($examSession->completed_at && $examSession->completed_at->lte(now())) {
+                    return response()->json(['success' => true, 'message' => 'Examination was already submitted.',
+                        'submittedAt' => $examSession->completed_at->toIso8601String(), 'historical' => true]);
+                }
+                return response()->json(['success' => false, 'message' => 'Examination finalization is not available.'], 409);
+            }
 
             return response()->json([
                 'success' => true,
                 'message' => 'Exam submitted successfully',
-                'submittedAt' => now()->toIso8601String(),
+                'submittedAt' => Carbon::parse($receipt->submitted_at)->toIso8601String(),
+                'reference' => $receipt->reference,
             ]);
         } catch (\Exception $e) {
             Log::error('Error auto-submitting exam', [
@@ -168,7 +164,6 @@ class ExamTimerController extends Controller
 
             return response()->json([
                 'error' => 'Failed to submit exam',
-                'message' => $e->getMessage(),
             ], 500);
         }
     }

@@ -9,7 +9,7 @@ const epoch = Date.parse('2026-12-16T09:00:00Z');
 // Deterministic browser clock and network, without production traffic.
 function harness({endMs = 120000, random = 0.5, config = {}, respond} = {}) {
     let time = 0, nextId = 0, submissions = 0, extraTime = 0;
-    const tasks = new Map(), calls = [];
+    const tasks = new Map(), calls = [], events = [];
     const timerElement = {innerHTML:'', classList:{add(){}, remove(){}}};
     const schedule = (fn, delay, interval = 0) => {
         const id = ++nextId;
@@ -21,13 +21,13 @@ function harness({endMs = 120000, random = 0.5, config = {}, respond} = {}) {
     const reply = ({active = time < endMs, end = endMs, status = 200, extra = 0} = {}) => ({
         ok: status === 200, status, json: async () => ({isActive:active, serverTimeIso:iso(time), endTimeIso:iso(end), hasExtraTime:extra>0, extraTimeMinutes:extra})
     });
-    const window = {ExamClock:class {
+    const window = {dispatchEvent:event=>events.push(event.type), ExamClock:class {
         constructor(){this.offset=0;}
         sync(serverTime){this.offset=Date.parse(serverTime)-epoch-time;}
         now(){return epoch+time+this.offset;}
         date(){return new Date(this.now());}
     }};
-    const context = vm.createContext({window, console:{log(){},error(){}}, Date, AbortController,
+    const context = vm.createContext({window, console:{log(){},error(){}}, Date, AbortController, CustomEvent:class {constructor(type){this.type=type;}},
         Math:Object.assign(Object.create(Math),{random:()=>random}),
         document:{getElementById:id=>id==='exam-countdown-timer'?timerElement:null, querySelector:()=>null},
         setTimeout:(fn,ms)=>schedule(fn,ms), clearTimeout:clear,
@@ -50,7 +50,7 @@ function harness({endMs = 120000, random = 0.5, config = {}, respond} = {}) {
         }
         time=target;await flush();
     }
-    return {timer,calls,advance,flush,reply,timerElement, get submissions(){return submissions;},get extraTime(){return extraTime;},get pending(){return tasks.size;}};
+    return {timer,calls,events,advance,flush,reply,timerElement, get submissions(){return submissions;},get extraTime(){return extraTime;},get pending(){return tasks.size;}};
 }
 
 test('initial and normal polling are staggered instead of synchronized', async () => {
@@ -66,6 +66,7 @@ test('one outstanding expiry check is shared across every countdown tick and onl
     let resolve;
     const h=harness({endMs:1000,respond:({reply})=>new Promise(r=>{resolve=()=>r(reply());})});
     await h.advance(8499);assert.equal(h.calls.length,0);
+    assert.ok(h.events.includes('exam-timer-awaiting-confirmation'));
     await h.advance(1);assert.equal(h.calls.length,1);
     const first=h.timer.sync();assert.equal(h.timer.sync(),first);
     await h.advance(10000);assert.equal(h.calls.length,1);assert.equal(h.submissions,0);
@@ -73,6 +74,21 @@ test('one outstanding expiry check is shared across every countdown tick and onl
     assert.equal(h.submissions,1);assert.equal(h.timer.hasSubmitted,true);
     assert.equal(h.pending,0);
     await h.advance(120000);assert.equal(h.calls.length,1);assert.equal(h.submissions,1);
+});
+
+test('server rejection of a confirmed expiry can resume an extended timer', async () => {
+    let extended = false;
+    const h = harness({endMs:1000, config:{pollJitter:0,expiryJitter:0}, respond:({reply})=>Promise.resolve(extended ? reply({active:true,end:121000,extra:2}) : reply())});
+    await h.advance(1000);
+    assert.equal(h.submissions,1);
+    extended = true;
+    h.timer.resumeAfterRejectedExpiration();
+    await h.advance(1000);
+    assert.equal(h.timer.hasSubmitted,false);
+    assert.equal(h.timer.isTimerRunning,true);
+    assert.ok(h.timer.timeLeft > 0);
+    assert.equal(h.events.at(-1),'exam-timer-active');
+    assert.equal(h.submissions,1);
 });
 
 test('an expired local countdown with failed responses backs off and cannot submit on its own', async () => {
