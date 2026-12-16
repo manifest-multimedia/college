@@ -246,6 +246,7 @@ Route::middleware([
 
         Route::get('/exam-integrity/{examId}', [\App\Http\Controllers\Exams\ExamCohortIntegrityController::class, 'show'])->whereNumber('examId')->name('exams.integrity.show');
         Route::get('/exam-integrity/{examId}/export', [\App\Http\Controllers\Exams\ExamCohortIntegrityController::class, 'export'])->whereNumber('examId')->name('exams.integrity.export');
+        Route::get('/exam-monitoring/{examId}', \App\Http\Controllers\Exams\ExamLiveMonitorController::class)->whereNumber('examId')->name('exams.monitor');
 
         // Wildcard route - MUST be after specific /exams/* routes
         Route::get('/exams/{exam}', \App\Livewire\ExamDetail::class)->name('exams.show');
@@ -951,6 +952,8 @@ Route::get('/student/online-exam-results/{session}', [\App\Http\Controllers\Stud
 
 Route::post('/exam-sessions/{session}/answers', \App\Http\Controllers\Exams\ExamAnswerSyncController::class)
     ->whereNumber('session')->name('exam-sessions.answers');
+Route::post('/exam-sessions/{session}/timer-status', [\App\Http\Controllers\Api\ExamTimerController::class, 'checkBrowserStatus'])
+    ->whereNumber('session')->name('exam-sessions.timer-status');
 Route::post('/exam-sessions/{session}/submit', \App\Http\Controllers\Exams\ExamSubmissionController::class)
     ->whereNumber('session')->name('exam-sessions.submit');
 Route::get('/exam-sessions/{session}/recovery', \App\Http\Controllers\Exams\ExamRecoveryController::class)

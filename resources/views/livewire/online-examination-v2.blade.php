@@ -1,4 +1,4 @@
-<div class="container my-5" x-data="examV2Manager()" x-init="initExam()" x-on:exam-v2-time-expired.window="submitWithSync(true)" x-on:exam-timer-awaiting-confirmation.window="awaitingExpiryConfirmation = true" x-on:exam-timer-active.window="awaitingExpiryConfirmation = false">
+<div class="container my-5" x-data="examV2Manager()" x-init="initExam()" x-on:exam-v2-time-expired.window="submitWithSync(true)" x-on:exam-timer-awaiting-confirmation.window="awaitingExpiryConfirmation = true" x-on:exam-timer-active.window="awaitingExpiryConfirmation = false" x-on:exam-progress-request.window="$event.detail.progress = monitoringSnapshot()">
     @php
         $isPreview = $isPreview ?? false;
         $readOnlyMode = $readOnlyMode ?? false;
@@ -80,7 +80,7 @@
                                         :hasExtraTime="$examSession->extra_time_minutes > 0"
                                         :extraTimeMinutes="$examSession->extra_time_minutes ?? 0" 
                                         :isRestored="$examSession->is_restored ?? false"
-                                        :debug="false" :deferSubmission="true" :preview="$isPreview"
+                                        :debug="false" :deferSubmission="true" :preview="$isPreview" :monitorProgress="true"
                                         class="mt-3" />
                                 @elseif ($readOnlyMode && $readOnlyReason === 'completed')
                                     <div class="alert alert-info mt-3 mb-0">
@@ -645,6 +645,17 @@
                         'pending': 'Pending save'
                     };
                     return texts[this.syncStatus] || 'Unknown';
+                },
+
+                monitoringSnapshot() {
+                    if (this.isPreview || !this.writable) return null;
+                    return {
+                        answered_count: Object.values(this.responses).filter(v => v !== null && v !== undefined).length,
+                        pending_count: new Set([...Object.keys(this.pendingSync), ...Object.keys(this.retryBatch?.answers || {})]).size,
+                        revision: this.syncRevision,
+                        sync_status: this.syncBlocked ? 'blocked' : this.syncStatus,
+                        storage_unavailable: this.storageUnavailable
+                    };
                 },
 
                 // Initialization

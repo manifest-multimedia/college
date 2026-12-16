@@ -13,6 +13,18 @@ function manager(fetch) {
         retryLater(kind){this.scheduled.push(kind);},
         async requestJson(url, payload){const response=await fetch(url,{body:JSON.stringify(payload)});return {response,result:await response.json()};}};
 }
+
+test('monitoring snapshots contain counts only and do not double count retry batches', () => {
+    const method = source.slice(source.indexOf('                monitoringSnapshot()'), source.indexOf('                // Initialization')).trim().replace(/,$/,'');
+    const snapshot = new Function('return ({'+method+'}).monitoringSnapshot')();
+    const m=manager(()=>{throw new Error('must not make separate request');});
+    Object.assign(m,{responses:{1:10,2:20,3:null},pendingSync:{1:10,3:null},retryBatch:{answers:{1:10,2:20}},syncRevision:3,syncStatus:'pending',storageUnavailable:false});
+    assert.deepEqual(snapshot.call(m),{answered_count:2,pending_count:3,revision:3,sync_status:'pending',storage_unavailable:false});
+    m.syncBlocked=true;
+    assert.equal(snapshot.call(m).sync_status,'blocked');
+    m.isPreview=true;
+    assert.equal(snapshot.call(m),null);
+});
 test('newer selection survives acknowledgement of older answer; overlapping sync blocked', async () => {
     let finish, calls = 0;
     const m = manager(() => { calls++; return new Promise(resolve => finish = resolve); });

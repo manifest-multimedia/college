@@ -53,7 +53,7 @@ final class ExamAnswerSyncController extends Controller
                     }
                 } elseif ($revision === $current + 1) {
                     $persistence->saveLocked($locked, (int) $locked->student_id, $answers, allowClear: true);
-                    $locked->forceFill(['answer_sync_revision' => $revision, 'answer_sync_hash' => $hash, 'last_activity' => now()])->save();
+                    $locked->forceFill(['answer_sync_revision' => $revision, 'answer_sync_hash' => $hash, 'last_activity' => now(), 'last_answer_sync_at' => now()])->save();
                 } else {
                     throw new DomainException('Response synchronization conflict. Keep this page open and contact your invigilator.');
                 }

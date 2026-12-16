@@ -12,6 +12,7 @@
                 <p class="text-muted mb-0">{{ $exam->display_title }} · Exam #{{ $exam->id }} · Scanned {{ $report['as_of']->format('d M Y, H:i:s') }}</p>
             </div>
             <div class="d-flex gap-2 flex-wrap">
+                <a class="btn btn-light-primary" href="{{ route('exams.monitor', $exam->id) }}">Live monitoring</a>
                 <a class="btn btn-light-primary" href="{{ route('exams.integrity.show', ['examId'=>$exam->id,'filter'=>$filter,'search'=>$search]) }}">Refresh scan</a>
                 <a class="btn btn-primary" href="{{ route('exams.integrity.export', ['examId'=>$exam->id,'filter'=>$filter,'search'=>$search]) }}">Export filtered CSV</a>
             </div>

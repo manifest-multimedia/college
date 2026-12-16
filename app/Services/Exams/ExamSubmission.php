@@ -62,7 +62,7 @@ final class ExamSubmission
             app(SessionAnswerPersistence::class)->assertWritable($session, (int) $session->student_id);
             if ($changes) {
                 app(SessionAnswerPersistence::class)->saveLocked($session, (int) $session->student_id, $changes, allowClear: true);
-                $session->forceFill(['answer_sync_revision' => $revision + 1, 'answer_sync_hash' => $this->hash($changes), 'last_activity' => now()])->save();
+                $session->forceFill(['answer_sync_revision' => $revision + 1, 'answer_sync_hash' => $this->hash($changes), 'last_activity' => now(), 'last_answer_sync_at' => now()])->save();
             }
             [$saved, $invalid] = $this->savedSnapshot($session, $assigned);
             if ($invalid || $saved !== $snapshot) {
