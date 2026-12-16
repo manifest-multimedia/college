@@ -10,7 +10,7 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote')->hourly();
 
 // Automatically update exam statuses based on dates and active sessions
-Schedule::command('exams:update-statuses')->everyMinute();
+Schedule::command('exams:update-statuses')->everyMinute()->withoutOverlapping(10);
 Schedule::command('results-sms:purge-expired')->daily();
 
 Schedule::call(fn () => app(PortalQualificationImports::class)->purgeExpired())->daily()->name('canteen-purge-upload-previews');

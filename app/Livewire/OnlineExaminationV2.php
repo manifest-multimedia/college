@@ -83,18 +83,20 @@ class OnlineExaminationV2 extends Component
             return redirect()->route('take-exam');
         }
 
+        $grant = session(\App\Services\Exams\ExamBrowserAccess::GRANT);
+        if (! is_array($grant) || ($grant['recovery_only'] ?? false) || ($grant['exam_id'] ?? null) !== (int) $this->exam->id
+            || ($grant['student_id'] ?? null) !== (int) $student_id || ! session('exam_session_token')) {
+            session()->flash('error', 'Please sign in to the examination first.');
+            return redirect()->route('take-exam');
+        }
+
         // Get student using database ID (matches V1 behavior)
         $this->student = Student::find($student_id);
         if (! $this->student) {
             abort(404, 'Student not found');
         }
 
-        $studentName = $this->student->first_name.' '.$this->student->last_name.' '.$this->student->other_name;
-
-        $this->user = User::firstOrCreate(
-            ['email' => $this->student->email],
-            ['name' => $studentName]
-        );
+        $this->user = User::whereKey($grant['user_id'])->where('email', $this->student->email)->firstOrFail();
 
         // Device detection
         $deviceDetector = new DeviceDetector;
@@ -230,7 +232,7 @@ class OnlineExaminationV2 extends Component
         foreach ($examQuestions as $question) {
             $response = $responses->get($question->id);
 
-            $selectedAnswer = $response ? (int) $response->selected_option : null;
+            $selectedAnswer = $response && $response->selected_option !== null ? (int) $response->selected_option : null;
             $isFlagged = in_array($question->id, $this->flaggedQuestions);
 
             $tableData = $question->attachments->firstWhere('attachment_type', 'table')?->metadata;
@@ -279,8 +281,15 @@ class OnlineExaminationV2 extends Component
                 return ['success' => false, 'message' => 'Exam is in read-only mode'];
             }
 
-            $syncedCount = app(\App\Services\Exams\SessionAnswerPersistence::class)
-                ->save($this->examSession->id, $this->user->id, $responses);
+            $syncedCount = DB::transaction(function () use ($responses) {
+                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                app(\App\Services\Exams\ExamBrowserAccess::class)->assertSession(request(), $locked);
+                if ((int) $locked->answer_sync_revision > 0) {
+                    throw new \DomainException('Refresh the exam page to synchronize answers.');
+                }
+                return app(\App\Services\Exams\SessionAnswerPersistence::class)
+                    ->saveLocked($locked, $this->user->id, $responses);
+            }, 3);
 
             $this->lastSyncedAt = now();
             $this->pendingSyncCount = 0;
@@ -313,6 +322,9 @@ class OnlineExaminationV2 extends Component
      */
     public function syncFlagsBatch($flags)
     {
+        // The browser owns its current answers and countdown. A flag-only
+        // acknowledgement should not rerender the complete examination paper.
+        $this->skipRender();
         try {
             $this->ensureRegisteredDeviceAccess();
 
@@ -403,6 +415,10 @@ class OnlineExaminationV2 extends Component
 
             $deleted = DB::transaction(function () use ($questionId) {
                 $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
+                app(\App\Services\Exams\ExamBrowserAccess::class)->assertSession(request(), $locked);
+                if ((int) $locked->answer_sync_revision > 0) {
+                    throw new \DomainException('Refresh the exam page to synchronize answers.');
+                }
                 app(\App\Services\Exams\SessionAnswerPersistence::class)->assertWritable($locked, $this->user->id);
                 if (! $locked->sessionQuestions()->where('question_id', $questionId)->exists()) {
                     throw new \DomainException('Invalid question.');
@@ -491,30 +507,12 @@ class OnlineExaminationV2 extends Component
     {
         try {
             $this->ensureRegisteredDeviceAccess();
-            $completedAt = DB::transaction(function () {
-                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
-                if ((int) $locked->student_id !== (int) $this->user->id || $this->readOnlyMode) {
-                    throw new \DomainException('Examination session is not writable.');
-                }
-                if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
-                    return $locked->completed_at;
-                }
-                $deadline = $locked->adjusted_completion_time;
-                if (now()->lt($deadline)) {
-                    throw new \DomainException('Examination time has not expired.');
-                }
-                $completedAt = now();
-                $locked->update([
-                    'completed_at' => $completedAt,
-                    'auto_submitted' => true,
-                    'score' => app(\App\Services\ResultsService::class)->calculateOnlineExamScore($locked)['correct_answers'],
-                ]);
-                return $completedAt;
-            }, 3);
+            $receipt = app(\App\Services\Exams\ExamSubmission::class)->expire($this->examSession->id, request());
+            if (! $receipt) throw new \DomainException('Examination finalization is not available yet.');
             $this->readOnlyMode = true;
             $this->showModal = true;
             $this->modalMessage = 'Time expired! Your exam has been automatically submitted.';
-            return ['success' => true, 'submittedAt' => $completedAt->toIso8601String()];
+            return ['success' => true, 'submittedAt' => $receipt->submitted_at, 'reference' => $receipt->reference];
         } catch (\Throwable $e) {
             Log::warning('V2 automatic submission failed', ['session_id' => $this->examSession->id ?? null, 'error' => $e->getMessage()]);
             return ['success' => false, 'message' => $e instanceof \DomainException ? $e->getMessage() : 'Automatic submission failed.'];
@@ -524,41 +522,9 @@ class OnlineExaminationV2 extends Component
     public function submitExam()
     {
         $this->ensureRegisteredDeviceAccess();
-
-        if ($this->readOnlyMode) {
-            session()->flash('error', 'Cannot submit exam in read-only mode.');
-
-            return;
-        }
-
-        try {
-            DB::transaction(function () {
-                $locked = ExamSession::query()->lockForUpdate()->findOrFail($this->examSession->id);
-                if ((int) $locked->student_id !== (int) $this->user->id) {
-                    throw new \DomainException('Invalid examination session.');
-                }
-                if ($locked->completed_at && ! ($locked->completed_at->isFuture() && ! $locked->auto_submitted)) {
-                    return;
-                }
-                $locked->update([
-                    'completed_at' => now(),
-                    'auto_submitted' => false,
-                    'score' => app(\App\Services\ResultsService::class)->calculateOnlineExamScore($locked)['correct_answers'],
-                ]);
-            }, 3);
-
-            session()->flash('message', 'Exam submitted successfully.');
-
-            return redirect()->route('take-exam');
-
-        } catch (\Throwable $th) {
-            Log::error('V2 Exam Submission Error', [
-                'exam_session_id' => $this->examSession->id,
-                'error' => $th->getMessage(),
-            ]);
-
-            session()->flash('error', 'Failed to submit exam. Please try again.');
-        }
+        // Livewire's old manual path cannot attest to the browser snapshot.
+        // Do not finalize here or redirect away from potentially unsaved answers.
+        return ['success' => false, 'message' => 'Use the examination submission button to confirm your saved answers.'];
     }
 
     public function recordRecoveryEvidence(array $answers): array
@@ -576,9 +542,8 @@ class OnlineExaminationV2 extends Component
 
     private function ensureRegisteredDeviceAccess(): void
     {
-        if (! app(\App\Services\Exams\RegisteredExamDeviceService::class)->allows($this->exam, request())) {
-            abort(403, 'This examination is restricted to approved institutional devices.');
-        }
+        $session = ExamSession::findOrFail($this->examSession->id);
+        app(\App\Services\Exams\ExamBrowserAccess::class)->assertSession(request(), $session);
     }
 
     public function getAnsweredQuestionsCountProperty()

@@ -42,6 +42,32 @@
                         </tbody>
                     </table>
                 </div>
+                @if($submissionAudit !== null)
+                    <hr class="my-4">
+                    <h5>Submission reconciliation</h5>
+                    <p class="text-muted">Receipts record persisted answers at submission. Missing browser confirmation or a low answered count is not, by itself, proof of response loss. Historical submissions may not have a receipt.</p>
+                    <div class="row g-3 mb-3">
+                        @foreach(['receipts'=>'Submission receipts','confirmed'=>'Browser matched','unconfirmed'=>'No matching browser confirmation','mismatched'=>'Reported discrepancies','unverified'=>'Completed without receipt'] as $key => $label)
+                            <div class="col"><div class="border rounded p-3"><small>{{ $label }}</small><div class="fs-3 fw-bold">{{ $submissionAudit[$key] }}</div></div></div>
+                        @endforeach
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table align-middle">
+                            <thead><tr><th>Session / user</th><th>Receipt</th><th>Submitted</th><th>Assigned</th><th>Server saved</th><th>Browser reported</th><th>Different answers</th><th>Invalid records</th></tr></thead>
+                            <tbody>
+                                @forelse($submissionAudit['issues'] as $issue)
+                                    <tr><td>#{{ $issue->exam_session_id }} / #{{ $issue->student_id }}</td><td class="text-break">{{ $issue->reference }}</td><td>{{ $issue->submitted_at }}<br><small>{{ $issue->automatic ? 'Automatic' : 'Manual' }}</small></td><td>{{ $issue->assigned_count }}</td><td>{{ $issue->saved_count }}</td><td>{{ $issue->client_answered_count ?? '—' }}</td><td>{{ $issue->different_count ?? '—' }}</td><td>{{ $issue->invalid_response_count }}</td></tr>
+                                @empty
+                                    <tr><td colspan="8">No recorded submission discrepancies or invalid response records.</td></tr>
+                                @endforelse
+                            </tbody>
+                        </table>
+                    </div>
+                    @if($submissionAudit['review_count'] > 100)<p class="text-muted">Showing latest 100 of {{ $submissionAudit['review_count'] }} flagged receipts.</p>@endif
+                    @if(Auth::user()->hasAnyRole(['System', 'Super Admin']))
+                        <a href="{{ route('exams.answer-recovery') }}" class="btn btn-sm btn-light-primary">Review recovery evidence</a>
+                    @endif
+                @endif
             @endif
         </div>
     </div>

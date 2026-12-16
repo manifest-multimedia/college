@@ -319,6 +319,7 @@ class ExamDetail extends Component
             'questions' => $this->showQuestions ? $this->questions : collect([]),
             'statusOptions' => $this->statusOptions,
             'integrity' => $this->showIntegrity && $this->canManageExam() ? (new \App\Services\Exams\ExamIntegrityReport)->inspect($this->exam) : null,
+            'submissionAudit' => $this->showIntegrity && $this->canManageExam() ? app(\App\Services\Exams\ExamSubmissionAuditReport::class)->inspect($this->exam) : null,
             'readiness' => $this->exam->questionReadiness(),
             'totalQuestions' => $totalQuestions,
         ])->layout('components.dashboard.default', [
