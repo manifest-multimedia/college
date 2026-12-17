@@ -104,7 +104,7 @@ Route::middleware(['auth', 'throttle:5,1'])->group(function () {
 
 // Regular Authentication Routes (only available when AUTH_METHOD=regular)
 Route::middleware('guest')->group(function () {
-    Route::post('/regular-login', [App\Http\Controllers\RegularAuthController::class, 'login'])->name('regular.login');
+    Route::post('/regular-login', [App\Http\Controllers\RegularAuthController::class, 'login'])->middleware('throttle:login')->name('regular.login');
 
     // Staff Registration routes (only if enabled in config)
     Route::get('/staff/register', [App\Http\Controllers\RegularAuthController::class, 'showStaffRegistrationForm'])->name('staff.register');
