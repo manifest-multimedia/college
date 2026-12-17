@@ -102,4 +102,4 @@ jobs:
       - name: Run authorization and concurrency acceptance
         run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthorizationIntegrityTest.php tests/Feature/AuthorizationConcurrencyTest.php tests/Feature/InstitutionalReconciliationTest.php
       - name: Run authentication provider compatibility (isolated MySQL)
-        run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthCentralAuthorizationBoundaryTest.php tests/Feature/CanteenAuthenticationProviderTest.php tests/Feature/RegularLoginErrorMessageTest.php tests/Unit/PnmttProductionEnvironmentTest.php
+        run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthCentralAuthorizationBoundaryTest.php tests/Feature/CanteenAuthenticationProviderTest.php tests/Feature/CanteenSessionTest.php tests/Feature/RegularLoginErrorMessageTest.php tests/Unit/PnmttProductionEnvironmentTest.php

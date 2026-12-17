@@ -318,10 +318,10 @@ echo 'PAIRED_RESULT:'.json_encode($result);
         r=post(client(),college_url+"/api/v1/canteen/login",json={"username":"revoked@example.test","password":PASSWORD},headers={"Accept":"application/json"})
         check(r.status_code==403,"roleless canteen account denied")
         php(COLLEGE,ce,r"""
-$u=App\Models\User::where('email','canteen@example.test')->firstOrFail();$u->revokePermissionTo('canteen.access');echo 'PAIRED_RESULT:'.json_encode(true);
+$u=App\Models\User::where('email','canteen@example.test')->firstOrFail();$access=app(App\Services\Authorization\UserAccess::class);$roles=$u->roles()->pluck('roles.id')->all();$permissions=$u->permissions()->where('name','!=','canteen.access')->pluck('permissions.id')->all();$access->update($u,$roles,$permissions,null);$access->update($u,$roles,array_merge($permissions,[Spatie\Permission\Models\Permission::findByName('canteen.access','web')->id]),null);echo 'PAIRED_RESULT:'.json_encode(true);
 """)
         r=s.get(college_url+"/api/v1/canteen/session",headers={"Authorization":"Bearer "+tok,"Accept":"application/json"},timeout=20)
-        check(r.status_code==403,"existing canteen token denied after permission revocation")
+        check(r.status_code==401,"old canteen token permanently invalid after permission revocation and restoration")
         # Provider's real password update event reaches College over TLS; local binding is enforced.
         ae["PAIRED_NEW"]=NEW_PASSWORD
         php(auth,ae,"""

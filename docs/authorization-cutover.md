@@ -164,3 +164,6 @@ fresh MySQL canteen regression suite passed 59 tests / 247 assertions after
 explicit permission cache invalidation was added to the migration.
 Browser/JavaScript, examination acceptance and institutional rollout remain
 pending. No production changes were made.
+
+### Canteen revocation follow-up (2026-12-17)
+Isolated MySQL acceptance: 40 tests / 271 assertions passed, including separate-process concurrent login versus direct and role-wide revocation. The paired HTTPS harness passed 30 checks, including permanent token invalidation after restoration. Default role seeding excludes explicit canteen access. CI includes CanteenSessionTest. No institutional roster grants or production changes were made. Remaining gates include browser user editing, privilege boundaries, exam acceptance, institutional readiness and coordinated deployment.
