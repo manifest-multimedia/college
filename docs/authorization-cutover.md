@@ -203,3 +203,16 @@ PNMTC legacy AuthCentral continuity must be explicitly resolved before release:
 the new SSO gate defaults off, so preserving existing authentication method
 alone does not guarantee continued provider sign-in. No production changes
 were made. Institutional approval, roster review and rollout remain pending.
+
+### All-institution schema preflight (2026-12-17)
+DNSA SSH access verified using the existing RSA identity and strict host-key
+checking; current portal release 53. Read-only inventory: 24 users, zero
+roleless, 2 distinct privileged accounts, 1 System assignment, 2 Super Admin
+assignments, 1 Administrator assignment, zero direct permission assignments,
+zero privileged Student-role overlaps; regular authentication.
+All three institutions report MySQL 8.0.46 and no existing target audit/review
+tables, identity columns, role description column, canteen.access web
+permission or recorded migrations in the inspected new migration ranges.
+This is a schema collision preflight, not a populated-database migration
+rehearsal or a backup/restore verification. PNMTC SSO continuity and attendant
+entitlements remain release blockers. No production changes were made.
