@@ -22,6 +22,12 @@ Route::post('/upload-file', [FileUploadController::class, 'upload'])->name('file
 Route::get('/settings/authorization-audit', \App\Http\Controllers\AuthorizationAuditController::class)
     ->middleware(['auth:sanctum', 'role:System|Super Admin'])->name('settings.authorization-audit');
 
+Route::middleware(['auth:sanctum','role:System'])->group(function () {
+    Route::get('/settings/institutional-reconciliation', [\App\Http\Controllers\InstitutionalReconciliationController::class,'index'])->name('settings.institutional-reconciliation');
+    Route::get('/settings/institutional-reconciliation/reviews/{review}/preview', [\App\Http\Controllers\InstitutionalReconciliationController::class,'preview'])->whereNumber('review')->name('settings.institutional-reconciliation.preview');
+    Route::post('/settings/institutional-reconciliation/reviews/{review}/decide', [\App\Http\Controllers\InstitutionalReconciliationController::class,'decide'])->middleware('throttle:5,1')->whereNumber('review')->name('settings.institutional-reconciliation.decide');
+});
+
 Route::get('/settings/role-reconciliation', \App\Http\Controllers\RoleReconciliationController::class)
     ->middleware(['auth:sanctum', 'role:System'])->name('settings.role-reconciliation');
 

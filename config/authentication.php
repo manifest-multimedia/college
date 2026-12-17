@@ -31,6 +31,7 @@ return [
         'api_url' => env('AUTHCENTRAL_API_URL', 'https://auth.example.edu/api/v1/college/sso-identity'),
         // Stable institutional provider identifier; must not change when a hostname changes.
         'identity_namespace' => env('AUTHCENTRAL_IDENTITY_NAMESPACE'),
+        'identity_review_enabled' => env('AUTHCENTRAL_IDENTITY_REVIEW_ENABLED', false),
         'registry_enabled' => env('AUTHCENTRAL_REGISTRY_ENABLED', false),
         'registry_app_identifier' => env('AUTHCENTRAL_REGISTRY_APP_IDENTIFIER'),
         'credential_verify_url' => env('AUTHCENTRAL_CREDENTIAL_VERIFY_URL'),

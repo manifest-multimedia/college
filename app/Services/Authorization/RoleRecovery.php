@@ -25,6 +25,11 @@ final class RoleRecovery
             if ($students->count() !== 1 || ! $students->first()->isActive()) {
                 throw new HttpException(409, 'Selected account is not an eligible active student.');
             }
+            $student = $students->first();
+            if (!is_string($student->email) || !filter_var($student->email,FILTER_VALIDATE_EMAIL)
+                || !app(AuthCentralIdentity::class)->emailMatches($account->email,$student->email)) {
+                throw new HttpException(409,'Student linkage is missing a matching account email; manual review required.');
+            }
             // Locking reads avoid stale MySQL REPEATABLE READ snapshots after
             // another request was waiting for the same account lock.
             if (DB::table('model_has_roles')->where('model_id', $id)
@@ -39,6 +44,8 @@ final class RoleRecovery
                 'email' => $account->email,
                 'student' => $students->first()->student_id,
                 'student_record' => $students->first()->id,
+                'student_email' => $student->email,
+                'student_status' => $student->status,
                 'permissions' => $account->permissions()->orderBy('permissions.id')->lockForUpdate()->pluck('permissions.id')->all(),
             ];
         }
@@ -49,6 +56,8 @@ final class RoleRecovery
     public function restore(array $ids, int $actorId, string $reason, ?array $preview = null): int
     {
         return DB::transaction(function () use ($ids, $actorId, $reason, $preview) {
+            $actor = User::query()->lockForUpdate()->find($actorId);
+            if (!$actor || !$actor->roles()->where('name','System')->where('guard_name','web')->lockForUpdate()->exists()) throw new HttpException(403,'System authority is required.');
             $rows = $this->snapshot($ids);
             if ($preview !== null && $rows !== $preview) {
                 throw new HttpException(409, 'Account details changed. Preview again.');

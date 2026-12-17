@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\User;
 use App\Services\AuthenticationService;
 use App\Services\Authorization\AuthCentralIdentity;
+use App\Services\Authorization\AuthCentralIdentityReview;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -23,7 +24,9 @@ final class AuthCentralLinkController extends Controller
         $request->session()->forget('authcentral_link_intent');
         try {
             $issuer = $identity->issuer();
-            if (! $this->eligible($user) || ! Hash::check($data['password'], $user->password)) {
+            $review = app(AuthCentralIdentityReview::class);
+            $selfLink = $this->eligible($user);
+            if ((!$selfLink && !$review->eligible($user)) || ! Hash::check($data['password'], $user->password)) {
                 throw new \DomainException('Account is not eligible for self-linking.');
             }
             $state = bin2hex(random_bytes(32));
@@ -35,6 +38,7 @@ final class AuthCentralLinkController extends Controller
             $request->session()->put('authcentral_link_intent', [
                 'user_id'=>$user->id, 'issuer'=>$issuer, 'expires'=>now()->addMinutes(5)->timestamp,
                 'password_fingerprint'=>hash('sha256', $user->password),
+                'mode'=>$selfLink?'self':'review', 'access_fingerprint'=>$review->fingerprint($user),
             ]);
             $request->session()->put('authcentral_sso_state', ['value'=>$state, 'expires'=>now()->addMinutes(5)->timestamp]);
             return redirect()->away($url)->withHeaders(['Cache-Control'=>'no-store, private','Referrer-Policy'=>'no-referrer']);
@@ -48,7 +52,7 @@ final class AuthCentralLinkController extends Controller
      * password and the provider independently authenticated the external account.
      * Staff, privileged, ambiguous and MFA-protected accounts require review.
      */
-    public function finish(Request $request, array $remote): User
+    public function finish(Request $request, array $remote): ?User
     {
         $intent = $request->session()->pull('authcentral_link_intent');
         $identity = app(AuthCentralIdentity::class);
@@ -60,6 +64,11 @@ final class AuthCentralLinkController extends Controller
         }
 
         $id = $identity->identifier($remote['id'] ?? null);
+        if (($intent['mode'] ?? null) === 'review') {
+            app(AuthCentralIdentityReview::class)->submit($request->user(),$remote,$intent['access_fingerprint']);
+            return null;
+        }
+
         return DB::transaction(function () use ($request, $intent, $remote, $id, $identity) {
             $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
             if (! $this->eligible($user) || ! $identity->emailMatches($user->email, $remote['email'])

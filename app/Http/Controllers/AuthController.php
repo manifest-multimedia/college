@@ -93,8 +93,8 @@ class AuthController extends Controller
                 // Validate user data has required fields
                 if (is_array($userData) && isset($userData['email'])) {
                     if ($request->session()->has('authcentral_link_intent')) {
-                        app(AuthCentralLinkController::class)->finish($request, $userData);
-                        return redirect()->route('dashboard')->with('success', 'AuthCentral identity linked. Your access is unchanged.');
+                        $linked = app(AuthCentralLinkController::class)->finish($request, $userData);
+                        return redirect()->route('dashboard')->with('success', $linked ? 'AuthCentral identity linked. Your access is unchanged.' : 'Identity proof recorded for independent System review. Your access is unchanged.');
                     }
                     $user = $this->authService->createOrUpdateAuthCentralUser($userData);
                     if (Auth::check() && Auth::id() !== $user->id) {

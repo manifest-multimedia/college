@@ -33,10 +33,11 @@ final class AuthorizationConcurrencyTest extends TestCase
         mkdir($directory, 0700);
         try {
             Role::firstOrCreate(['name' => 'Student', 'guard_name' => 'web']);
+            $actor->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
             $student = Student::withoutEvents(fn () => Student::create([
                 'student_id' => 'SYNTH/CONCURRENCY/'.bin2hex(random_bytes(6)),
                 'first_name' => 'Concurrent', 'last_name' => 'Fixture',
-                'user_id' => $target->id, 'status' => 'active',
+                'user_id' => $target->id, 'email'=>$target->email, 'status' => 'active',
             ]));
 
             $gate = $directory.'/start';
@@ -67,7 +68,7 @@ final class AuthorizationConcurrencyTest extends TestCase
             @rmdir($directory);
             DB::table('authorization_change_logs')->where('user_id', $target->id)->delete();
             DB::table('model_has_permissions')->where('model_id', $target->id)->where('model_type', User::class)->delete();
-            DB::table('model_has_roles')->where('model_id', $target->id)->where('model_type', User::class)->delete();
+            DB::table('model_has_roles')->whereIn('model_id', [$target->id,$actor->id])->where('model_type', User::class)->delete();
             if ($student) DB::table('students')->where('id', $student->id)->delete();
             DB::table('users')->whereIn('id', [$target->id, $actor->id])->delete();
         }

@@ -8,6 +8,9 @@ on:
       - 'app/Services/AuthenticationService.php'
       - 'app/Http/Controllers/AuthController.php'
       - 'app/Http/Controllers/AuthCentralLinkController.php'
+      - 'app/Http/Controllers/InstitutionalReconciliationController.php'
+      - 'tests/Feature/InstitutionalReconciliationTest.php'
+      - 'database/migrations/2026_12_17_090000_create_authcentral_identity_reviews.php'
       - 'app/Http/Controllers/PasswordSyncController.php'
       - 'app/Services/Canteen/CanteenCredentialAuthenticator.php'
       - 'app/Services/PasswordResetManagementService.php'
@@ -90,6 +93,6 @@ jobs:
       - name: Build isolated MySQL schema
         run: php artisan migrate --force --no-ansi
       - name: Run authorization and concurrency acceptance
-        run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthorizationIntegrityTest.php tests/Feature/AuthorizationConcurrencyTest.php
+        run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthorizationIntegrityTest.php tests/Feature/AuthorizationConcurrencyTest.php tests/Feature/InstitutionalReconciliationTest.php
       - name: Run authentication provider compatibility (isolated MySQL)
         run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthCentralAuthorizationBoundaryTest.php tests/Feature/CanteenAuthenticationProviderTest.php tests/Feature/RegularLoginErrorMessageTest.php

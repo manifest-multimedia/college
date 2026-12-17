@@ -219,24 +219,29 @@ class AuthorizationIntegrityTest extends TestCase
             $permission = Permission::firstOrCreate(['name'=>'Synthetic recovery permission','guard_name'=>'web']);
             $user = User::factory()->create();
             $user->givePermissionTo($permission);
-            $student = \App\Models\Student::withoutEvents(fn () => \App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Recovery','student_id'=>'SYNTH/RECOVERY/001','user_id'=>$user->id,'status'=>'active']));
-            $url = route('settings.role-reconciliation.recover', $user->id);
+            $student = \App\Models\Student::withoutEvents(fn () => \App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Recovery','student_id'=>'SYNTH/RECOVERY/001','email'=>$user->email,'user_id'=>$user->id,'status'=>'active']));
+            $legacy = route('settings.role-reconciliation.recover', $user->id);
+            $previewUrl = route('settings.role-reconciliation.preview');
+            $approveUrl = route('settings.role-reconciliation.approve');
             $data = ['confirm'=>'1','reason'=>'Verified synthetic student entitlement'];
-            $this->actingAs($user)->post($url,$data)->assertForbidden();
-            $this->actingAs($admin)->postJson($url,['reason'=>$data['reason']])->assertUnprocessable();
+            $this->actingAs($user)->post($previewUrl,['users'=>[$user->id]])->assertForbidden();
+            $this->actingAs($admin)->post($legacy,$data)->assertStatus(409);
             $student->updateQuietly(['status'=>'inactive']);
-            $this->post($url,$data)->assertStatus(409);
+            $this->post($previewUrl,['users'=>[$user->id]])->assertStatus(409);
             $student->updateQuietly(['status'=>'active']);
-            $this->post($url,$data)->assertRedirect(route('settings.role-reconciliation'));
+            $this->post($previewUrl,['users'=>[$user->id]])->assertOk();
+            $data['token'] = session('role_recovery_preview.token');
+            $this->postJson($approveUrl,['reason'=>$data['reason'],'token'=>$data['token']])->assertUnprocessable();
+            $this->post($approveUrl,$data)->assertRedirect(route('settings.role-reconciliation'));
             $this->assertTrue($user->fresh()->hasRole($studentRole));
             $this->assertTrue($user->fresh()->hasDirectPermission($permission));
             $this->assertDatabaseHas('authorization_change_logs',['user_id'=>$user->id,'actor_id'=>$admin->id,'reason'=>$data['reason']]);
-            $this->post($url,$data)->assertStatus(409);
+            $this->post($approveUrl,$data)->assertStatus(409);
             app(UserAccess::class)->update($user, [], [$permission->id], $admin->id);
-            $this->post($url,$data)->assertStatus(409);
+            $this->post($previewUrl,['users'=>[$user->id]])->assertStatus(409);
             $this->assertTrue($user->fresh()->roles->isEmpty());
             $other = User::factory()->create();
-            $this->post(route('settings.role-reconciliation.recover',$other->id),$data)->assertStatus(409);
+            $this->post($previewUrl,['users'=>[$other->id]])->assertStatus(409);
         } finally { DB::rollBack(); }
     }
     public function test_bulk_recovery_revalidates_preview_and_is_atomic(): void
@@ -247,7 +252,7 @@ class AuthorizationIntegrityTest extends TestCase
             $admin->assignRole(Role::firstOrCreate(['name'=>'System','guard_name'=>'web']));
             Role::firstOrCreate(['name'=>'Student','guard_name'=>'web']);
             $users = User::factory()->count(2)->create();
-            foreach ($users as $i=>$user) $students[] = \App\Models\Student::withoutEvents(fn () => \App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Batch','student_id'=>'SYNTH/BATCH/'.$i,'user_id'=>$user->id,'status'=>'active']));
+            foreach ($users as $i=>$user) $students[] = \App\Models\Student::withoutEvents(fn () => \App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Batch','student_id'=>'SYNTH/BATCH/'.$i,'email'=>$user->email,'user_id'=>$user->id,'status'=>'active']));
             $this->actingAs($admin)->post(route('settings.role-reconciliation.preview'),['users'=>$users->modelKeys()])->assertOk();
             $token = session('role_recovery_preview.token');
             $data = ['token'=>$token,'confirm'=>'1','reason'=>'Verified synthetic batch entitlement'];

@@ -16,18 +16,19 @@ final class RoleReconciliationController extends Controller
         $base = User::query()->whereDoesntHave('roles');
         $studentCount = (clone $base)->whereHas('linkedStudents')->count();
         $otherCount = (clone $base)->whereDoesntHave('linkedStudents')->count();
-        $query = $base->with(['linkedStudents', 'permissions']);
+        $query = $base->with(['linkedStudents', 'permissions','roles']);
         if (($filters['category'] ?? '') === 'student') $query->whereHas('linkedStudents');
         if (($filters['category'] ?? '') === 'other') $query->whereDoesntHave('linkedStudents');
         $users = $query->orderBy('id')->paginate(25)->withQueryString();
-        return response()->view('settings.role-reconciliation', compact('users','studentCount','otherCount','filters'))->header('Cache-Control','private, no-store');
+        $states = app(\App\Services\Authorization\InstitutionalReconciliation::class)->rows($users->getCollection())->keyBy(fn ($row)=>$row['user']->id);
+        $labels = \App\Services\Authorization\InstitutionalReconciliation::ROLE_LABELS;
+        return response()->view('settings.role-reconciliation', compact('users','studentCount','otherCount','filters','states','labels'))->header('Cache-Control','private, no-store');
     }
     public function recover(Request $request, int $user)
     {
         abort_unless($request->user()?->hasRole('System'), 403);
-        $data = $request->validate(['confirm'=>'accepted','reason'=>'required|string|min:10|max:1000']);
-        app(RoleRecovery::class)->restore([$user], $request->user()->id, $data['reason']);
-        return redirect()->route('settings.role-reconciliation')->with('success','Student role restored locally. Review AuthCentral synchronization separately.');
+        // Legacy direct mutation endpoint is intentionally fail-closed.
+        abort(409,'Preview the account and approve the reviewed recovery instead.');
     }
     public function preview(Request $request)
     {
