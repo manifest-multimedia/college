@@ -167,3 +167,6 @@ pending. No production changes were made.
 
 ### Canteen revocation follow-up (2026-12-17)
 Isolated MySQL acceptance: 40 tests / 271 assertions passed, including separate-process concurrent login versus direct and role-wide revocation. The paired HTTPS harness passed 30 checks, including permanent token invalidation after restoration. Default role seeding excludes explicit canteen access. CI includes CanteenSessionTest. No institutional roster grants or production changes were made. Remaining gates include browser user editing, privilege boundaries, exam acceptance, institutional readiness and coordinated deployment.
+
+### Browser authorization acceptance (2026-12-17)
+Chromium against disposable MySQL and loopback HTTPS: 40 distinct checks passed (18 route boundaries, 3 role editor, 2 user editor, 3 escalation prevention, 14 specialist role boundaries). Finance Manager retains finance payments; IT Manager retains offices and exam devices; both are denied authorization administration. Temporary browser harnesses were used; exam browser acceptance remains outstanding.
