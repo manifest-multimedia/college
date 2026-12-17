@@ -182,3 +182,24 @@ until the examination layout was switched to locally vendored Bootstrap
 remain. Temporary browser harnesses were used; this does not certify SEB,
 offline synchronization, auto-submission or all examination configurations.
 No production changes were made.
+
+### Phase 4C preliminary production baseline (2026-12-17)
+Read-only aggregate transactions against verified current College deployments:
+PNMTC: 1,603 users, 354 roleless (352 explicitly linked non-active students,
+2 without explicit student link), 7 distinct privileged accounts, 4 System
+assignments, 19 direct permission assignments, authentication method authcentral.
+MHTIA: 1,348 users, zero roleless, 4 distinct privileged accounts, 1 System
+assignment, 1 direct permission assignment, authentication method regular.
+Neither institution had privileged Student-role overlap, stable identity
+binding columns or the new authorization audit tables. No active linked
+roleless student recovery candidates were found by the preliminary classifier.
+Do not infer historical revocation intent from current status. The two
+unlinked accounts require individual review. MHTIA lacks the two-System
+reviewer prerequisite for privileged SSO linking; do not grant extra
+privileges merely to satisfy that prerequisite at a regular-auth institution.
+DNSA remains in the intended code rollout but SSH authentication was not
+established; its migration/backup/rollback safety checks remain outstanding.
+PNMTC legacy AuthCentral continuity must be explicitly resolved before release:
+the new SSO gate defaults off, so preserving existing authentication method
+alone does not guarantee continued provider sign-in. No production changes
+were made. Institutional approval, roster review and rollout remain pending.
