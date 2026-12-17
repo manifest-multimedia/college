@@ -95,3 +95,53 @@ unmerged until a specific rollout window is approved.
   particular institution. Registry publication, password sync and canteen service
   configuration are separately gated and tested. No tasks in this plan authorize
   changing production accounts or settings.
+
+## Phase 4B — paired acceptance evidence (2026-12-17)
+
+- Phase 4A CI passed at `4385d554`. Both isolated worktrees were booted on the
+  Fedora development machine with new random disposable MySQL schemas, an
+  ephemeral loopback HTTPS certificate, separate database-backed sessions,
+  real HTTP login forms/CSRF, and verified server-to-server HTTPS. The harness
+  starts/stops only its own PHP processes and removes only the databases it created.
+- Repeat with locked dependencies in isolated worktrees (no .env or cached
+  production configuration). Supply the path to the AuthCentral draft and the
+  isolated Podman acceptance MySQL container:
+
+  ```sh
+  python3 tests/Support/paired-authcentral-smoke.py \
+    --authcentral /path/to/isolated/authcentral \
+    --mysql-container college-auth-acceptance-1215
+  ```
+
+- 28 actual paired HTTP/HTTPS checks passed: verified staff and repeated revoked
+  account login; callback and provider credential replay; wrong state, inactive,
+  mismatched and unbound identities; provider TOTP and College-local TOTP/recovery
+  code challenges; forced password change; student dual-proof self-link; preserved
+  local roles/direct grants/password hashes, verified canteen login and session,
+  rejection of unbound canteen identity, credential-change webhook and local
+  fallback; in-flight provider failure and revoked roles unchanged during outage.
+  The harness tests HTTP forms and their security contract, not visual rendering
+  or JavaScript behavior in a browser, production DNS/TLS, or real exam submission.
+- Corrected both custom College login paths to enforce confirmed local MFA via
+  Fortify's existing challenge before establishing a new session. AuthCentral's
+  MFA challenge page now uses the same existing authentication layout as login;
+  the actual challenge page loads and token issuance follows TOTP/recovery proof.
+- Local isolated College authorization/reconciliation suite: 38 tests / 328 assertions.
+  Compatibility and script safeguards: 17 tests / 48 assertions (four overlapping
+  tests). AuthCentral contract: 5 tests / 37 assertions (existing PHP 8.5 PDO
+  deprecation notices).
+- **Release blocker**: the current canteen eligibility rule excludes students,
+  mandatory-reset accounts and confirmed local MFA accounts, but accepts a
+  verified roleless non-student account. This was reproduced on real paired
+  HTTP. The smoke harness deliberately exits nonzero after all core checks
+  if this boundary is still permissive. Existing tests explicitly permit
+  roleless canteen access, so do not silently change production attendant
+  permissions. Recommended remediation: require an explicit canteen-use
+  permission, assigned through an approved per-institution attendant roster;
+  validate existing tokens and revoke access upon removal of the permission.
+  Obtain the policy decision and implement/test it in the draft before 4B
+  acceptance. Do not auto-grant the permission by matching an email or assuming
+  that all non-students are staff.
+- No production credentials, role changes, configuration, databases or exams
+  were touched. Production pilot, MFA-aware linking for existing protected accounts,
+  actual exam acceptance and per-institution readiness remain outstanding.

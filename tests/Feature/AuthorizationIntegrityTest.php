@@ -609,4 +609,43 @@ class AuthorizationIntegrityTest extends TestCase
             $this->assertTrue($user->fresh()->roles->isEmpty());
         } finally { DB::rollBack(); }
     }
+
+    public function test_local_two_factor_is_required_after_correct_regular_credentials(): void
+    {
+        DB::beginTransaction();
+        try {
+            $user = User::factory()->create(['password'=>\Illuminate\Support\Facades\Hash::make('Synthetic-local-password')]);
+            $user->forceFill(['two_factor_secret'=>encrypt('JBSWY3DPEHPK3PXP'),'two_factor_recovery_codes'=>encrypt(json_encode(['synthetic-recovery-code'])),'two_factor_confirmed_at'=>now()])->save();
+            $role = Role::firstOrCreate(['name'=>'Staff','guard_name'=>'web']);
+            $user->assignRole($role);
+            $this->post(route('regular.login'),['email'=>$user->email,'password'=>'Synthetic-local-password'])->assertRedirect(route('two-factor.login'))->assertSessionHas('login.id',$user->id);
+            $this->assertGuest();
+            $this->post(route('two-factor.login'),['recovery_code'=>'synthetic-recovery-code'])->assertRedirect();
+            $this->assertAuthenticatedAs($user);
+            $this->assertTrue($user->fresh()->hasRole($role));
+        } finally { DB::rollBack(); }
+    }
+
+    public function test_verified_sso_cannot_bypass_confirmed_local_two_factor(): void
+    {
+        DB::beginTransaction();
+        try {
+            config(['authentication.method'=>'authcentral','authentication.authcentral.sso_signin_enabled'=>true]);
+            $user = User::factory()->create();
+            $user->forceFill(['two_factor_secret'=>encrypt('JBSWY3DPEHPK3PXP'),'two_factor_recovery_codes'=>encrypt(json_encode(['synthetic-recovery-code'])),'two_factor_confirmed_at'=>now()])->save();
+            app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id,12346);
+            $mock = new \GuzzleHttp\Handler\MockHandler([
+                new \GuzzleHttp\Psr7\Response(200,[],json_encode(['user'=>['id'=>12346,'email'=>$user->email,'status'=>'active']])),
+            ]);
+            $this->app->instance(\GuzzleHttp\Client::class,new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create($mock)]));
+            $state=str_repeat('f',64);
+            $this->withSession(['authcentral_sso_state'=>['value'=>$state,'expires'=>now()->addMinutes(5)->timestamp]])
+                ->get(route('auth.callback',['token'=>'synthetic-token','state'=>$state]))
+                ->assertRedirect(route('two-factor.login'))->assertSessionHas('login.id',$user->id)->assertSessionMissing('authcentral_sso_state');
+            $this->assertGuest();
+            $this->post(route('two-factor.login'),['recovery_code'=>'synthetic-recovery-code'])->assertRedirect();
+            $this->assertAuthenticatedAs($user);
+            $this->assertTrue($user->fresh()->roles->isEmpty());
+        } finally { DB::rollBack(); }
+    }
 }

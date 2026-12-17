@@ -325,7 +325,7 @@ class AuthenticationService
      */
     public function attemptRegularLogin(array $credentials): bool
     {
-        if (Auth::attempt($credentials)) {
+        if (Auth::attemptWhen($credentials, fn (User $user) => ! app(\App\Services\Authorization\LocalTwoFactorChallenge::class)->required($user))) {
             $user = Auth::user();
             Log::info("Regular authentication successful: {$user->email}");
 

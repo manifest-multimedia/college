@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\AuthenticationService;
+use App\Services\Authorization\LocalTwoFactorChallenge;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Http\Request;
@@ -28,7 +29,7 @@ class AuthController extends Controller
             app(\App\Services\Authorization\AuthCentralIdentity::class)->issuer();
             $state = bin2hex(random_bytes(32));
             $url = $this->authService->getAuthCentralProviderUrl($state);
-            $request->session()->forget('authcentral_link_intent');
+            $request->session()->forget(['authcentral_link_intent', 'login.id', 'login.remember']);
             $request->session()->put('authcentral_sso_state', ['value'=>$state, 'expires'=>now()->addMinutes(10)->timestamp]);
             return redirect()->away($url)->withHeaders(['Cache-Control'=>'no-store, private','Referrer-Policy'=>'no-referrer']);
         } catch (\DomainException) {
@@ -109,6 +110,14 @@ class AuthController extends Controller
                     $user = $this->authService->createOrUpdateAuthCentralUser($userData);
                     if (Auth::check() && Auth::id() !== $user->id) {
                         throw new \DomainException('Cannot switch an authenticated local session through SSO.');
+                    }
+
+                    // A verified provider identity does not prove College-local MFA.
+                    // Keep a guest session until Fortify completes the local challenge.
+                    $challenge = app(LocalTwoFactorChallenge::class);
+                    if (! Auth::check() && $challenge->required($user)) {
+                        $request->session()->put('url.intended', route('dashboard'));
+                        return $challenge->begin($request, $user);
                     }
 
                     // Authenticate user access

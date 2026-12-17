@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\AuthenticationService;
+use App\Services\Authorization\LocalTwoFactorChallenge;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -23,7 +24,7 @@ class RegularAuthController extends Controller
      *
      * @throws ValidationException
      */
-    public function login(Request $request): RedirectResponse
+    public function login(Request $request, LocalTwoFactorChallenge $challenge): RedirectResponse
     {
         // Email/password login is now available regardless of AUTH_METHOD setting
         // This provides flexibility for users to choose their preferred login method
@@ -50,11 +51,22 @@ class RegularAuthController extends Controller
             'method' => 'email_password',
         ]);
 
-        // Attempt authentication
-        if (Auth::attempt($credentials, $remember)) {
-            $request->session()->regenerate();
+        // Validate the password without establishing an authenticated session.
+        // An existing local MFA enrollment must be challenged first.
+        $request->session()->forget(['login.id', 'login.remember']);
+        $guard = Auth::guard('web');
+        if ($guard->validate($credentials)) {
+            $user = $guard->getLastAttempted();
+            if ($challenge->required($user)) {
+                return $challenge->begin($request, $user, $remember);
+            }
 
-            $user = Auth::user();
+            $provider = $guard->getProvider();
+            if (config('hashing.rehash_on_login', true) && method_exists($provider, 'rehashPasswordIfRequired')) {
+                $provider->rehashPasswordIfRequired($user, $credentials);
+            }
+            $guard->login($user, $remember);
+            $request->session()->regenerate();
             Log::info('Regular authentication successful', [
                 'user_id' => $user->id,
                 'email' => $user->email,
@@ -70,9 +82,6 @@ class RegularAuthController extends Controller
             'email' => $request->email,
             'ip' => $request->ip(),
         ]);
-
-        // Check if user exists to provide better error messaging
-        $user = \App\Models\User::where('email', $request->email)->first();
 
         // Generic authentication failure message for security
         // Don't reveal whether user exists or password is wrong
