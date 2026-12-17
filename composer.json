@@ -14,7 +14,7 @@
         "laravel/sanctum": "^4.0",
         "laravel/tinker": "^2.9",
         "league/commonmark": "*",
-        "livewire/livewire": "3.8.3",
+        "livewire/livewire": "^3.8.12",
         "maatwebsite/excel": "4.x-dev",
         "matomo/device-detector": "^6.4",
         "phpoffice/phpspreadsheet": "^5.7",
@@ -25,7 +25,7 @@
     "require-dev": {
         "barryvdh/laravel-debugbar": "^3.14",
         "fakerphp/faker": "^1.23",
-        "laravel/boost": "^1.1",
+        "laravel/boost": "^2.5.5",
         "laravel/pail": "^1.1",
         "laravel/pint": "^1.13",
         "laravel/sail": "^1.26",
