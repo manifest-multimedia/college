@@ -73,4 +73,84 @@ final class AuthorizationConcurrencyTest extends TestCase
             DB::table('users')->whereIn('id', [$target->id, $actor->id])->delete();
         }
     }
+    public function test_concurrent_canteen_login_and_revocation_leave_no_token(): void
+    {
+        if (! app()->environment('testing') || DB::getDefaultConnection() !== 'mysql'
+            || ! preg_match('/^college_authorization_ci(?:_[a-z0-9_]+)?$/', DB::connection()->getDatabaseName())) {
+            throw new \RuntimeException('Isolated MySQL database required.');
+        }
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
+        $dir = sys_get_temp_dir().'/canteen_race_'.bin2hex(random_bytes(8));
+        mkdir($dir, 0700);
+        $workers = [];
+        try {
+            foreach (['login','revoke'] as $mode) {
+                $worker = new Process([PHP_BINARY, base_path('tests/Support/canteen-revocation-worker.php'), (string)$user->id, $mode, $dir.'/'.$mode, $dir.'/go'], base_path(), ['AUTH_METHOD'=>'regular']);
+                $worker->setTimeout(30);
+                $worker->start();
+                $workers[] = $worker;
+            }
+            $deadline = microtime(true) + 15;
+            while ((!is_file($dir.'/login') || !is_file($dir.'/revoke')) && microtime(true)<$deadline) usleep(10000);
+            $this->assertFileExists($dir.'/login');
+            $this->assertFileExists($dir.'/revoke');
+            touch($dir.'/go');
+            foreach ($workers as $worker) {
+                $worker->wait();
+                $this->assertSame(0, $worker->getExitCode(), $worker->getOutput().$worker->getErrorOutput());
+            }
+            $this->assertFalse($user->fresh()->checkPermissionTo('canteen.access'));
+            $this->assertSame(0, $user->tokens()->count());
+        } finally {
+            foreach ($workers as $worker) if ($worker->isRunning()) $worker->stop(1);
+            foreach (glob($dir.'/*') ?: [] as $file) unlink($file);
+            rmdir($dir);
+            $user->tokens()->delete();
+            DB::table('authorization_change_logs')->where('user_id',$user->id)->delete();
+            $user->delete();
+        }
+    }
+    public function test_concurrent_canteen_login_and_role_revocation_leave_no_token(): void
+    {
+        if (! app()->environment('testing') || DB::getDefaultConnection() !== 'mysql'
+            || ! preg_match('/^college_authorization_ci(?:_[a-z0-9_]+)?$/', DB::connection()->getDatabaseName())) {
+            throw new \RuntimeException('Isolated MySQL database required.');
+        }
+        $role = Role::create(['name'=>'Race Attendant '.bin2hex(random_bytes(4)), 'guard_name'=>'web']);
+        $role->givePermissionTo('canteen.access');
+        $user = User::factory()->create()->assignRole($role);
+        $actor = User::factory()->create()->assignRole(Role::findOrCreate('System','web'));
+        $dir = sys_get_temp_dir().'/canteen_race_'.bin2hex(random_bytes(8));
+        mkdir($dir, 0700);
+        $workers = [];
+        try {
+            foreach (['login','role-revoke'] as $mode) {
+                $worker = new Process([PHP_BINARY, base_path('tests/Support/canteen-revocation-worker.php'), (string)$user->id, $mode, $dir.'/'.$mode, $dir.'/go', (string)$actor->id], base_path(), ['AUTH_METHOD'=>'regular']);
+                $worker->setTimeout(30);
+                $worker->start();
+                $workers[] = $worker;
+            }
+            $deadline = microtime(true) + 15;
+            while ((!is_file($dir.'/login') || !is_file($dir.'/role-revoke')) && microtime(true)<$deadline) usleep(10000);
+            $this->assertFileExists($dir.'/login');
+            $this->assertFileExists($dir.'/role-revoke');
+            touch($dir.'/go');
+            foreach ($workers as $worker) {
+                $worker->wait();
+                $this->assertSame(0, $worker->getExitCode(), $worker->getOutput().$worker->getErrorOutput());
+            }
+            $this->assertFalse($user->fresh()->checkPermissionTo('canteen.access'));
+            $this->assertSame(0, $user->tokens()->count());
+        } finally {
+            foreach ($workers as $worker) if ($worker->isRunning()) $worker->stop(1);
+            foreach (glob($dir.'/*') ?: [] as $file) unlink($file);
+            rmdir($dir);
+            $user->tokens()->delete();
+            DB::table('authorization_change_logs')->where('user_id',$user->id)->delete();
+            $user->delete();
+            DB::table('role_permission_change_logs')->where('role_id',$role->id)->delete();
+            $role->delete();
+            $actor->delete();
+        }
+    }
 }

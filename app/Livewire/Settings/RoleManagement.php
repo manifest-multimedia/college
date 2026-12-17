@@ -248,7 +248,16 @@ class RoleManagement extends Component
                 if ($permissions->count() !== count(array_unique($this->selectedPermissions))) {
                     throw new \DomainException('Invalid permission selection.');
                 }
+                $revokingCanteen = in_array('canteen.access', $before['permissions'], true) && ! $permissions->contains('name', 'canteen.access');
+                $attendants = $revokingCanteen ? $role->users()->orderBy('users.id')->lockForUpdate()->get() : collect();
                 $role->syncPermissions($permissions);
+                if ($revokingCanteen) {
+                    foreach ($attendants as $attendant) {
+                        if (! $attendant->checkPermissionTo('canteen.access', 'web')) {
+                            $attendant->tokens()->whereJsonContains('abilities', 'canteen:access')->delete();
+                        }
+                    }
+                }
 
                 session()->flash('success', 'Role updated successfully.');
             } else {

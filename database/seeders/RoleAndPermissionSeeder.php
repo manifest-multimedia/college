@@ -76,13 +76,13 @@ class RoleAndPermissionSeeder extends Seeder
 
         // Create roles and assign permissions
 
-        // System role - has all permissions
+        // System role - broad administrative permissions, excluding explicit attendant access
         $systemRole = Role::create(['name' => 'System']);
-        $systemRole->givePermissionTo(Permission::all());
+        $systemRole->givePermissionTo(Permission::where('name', '!=', 'canteen.access')->get());
 
         // Super Admin role - has all permissions except some system ones
         $superAdminRole = Role::create(['name' => 'Super Admin']);
-        $superAdminRole->givePermissionTo(Permission::all());
+        $superAdminRole->givePermissionTo(Permission::where('name', '!=', 'canteen.access')->get());
 
         // Administrator role
         $administratorRole = Role::create(['name' => 'Administrator']);

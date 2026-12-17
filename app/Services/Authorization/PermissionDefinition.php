@@ -48,6 +48,9 @@ final class PermissionDefinition
             $permission = $id ? Permission::query()->lockForUpdate()->findOrFail($id) : new Permission;
             $before = $id ? $this->snapshot($permission) : [];
             if ($id && $expected !== $this->fingerprint($permission)) throw new StaleAccessEdit;
+            if ($id && $permission->name === 'canteen.access' && ($data['name'] !== 'canteen.access' || $data['guard_name'] !== 'web')) {
+                throw new \DomainException('The canteen access permission definition is reserved.');
+            }
             if ($id && ($permission->name !== $data['name'] || $permission->guard_name !== $data['guard_name']) && $this->isAssigned($permission)) {
                 throw new \DomainException('Assigned permissions cannot be renamed or moved to another guard.');
             }
@@ -63,6 +66,7 @@ final class PermissionDefinition
         DB::transaction(function () use ($actor,$id,$expected) {
             $permission = Permission::query()->lockForUpdate()->findOrFail($id);
             if ($expected !== $this->fingerprint($permission)) throw new StaleAccessEdit;
+            if ($permission->name === 'canteen.access') throw new \DomainException('The canteen access permission definition is reserved.');
             if ($this->isAssigned($permission)) throw new \DomainException('Permission cannot be deleted while assigned to a role or user.');
             $this->audit($actor,$permission,$this->snapshot($permission),[]);
             $permission->delete();
