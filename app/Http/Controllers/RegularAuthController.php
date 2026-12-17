@@ -78,7 +78,7 @@ class RegularAuthController extends Controller
         // Don't reveal whether user exists or password is wrong
         $message = 'Authentication failed. Please check your credentials and try again.';
 
-        if ($this->authService->isAuthCentral()
+        if ($this->authService->ssoSignInEnabled()
             && config('branding.theme_settings.show_auth_central_button', true)) {
             $message .= ' If your account was created with AuthCentral, you may also use the "Sign In with AuthCentral" option above.';
         }

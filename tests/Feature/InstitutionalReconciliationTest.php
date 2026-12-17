@@ -208,4 +208,85 @@ final class InstitutionalReconciliationTest extends TestCase
         $this->assertDatabaseHas('authcentral_identity_reviews',['id'=>$id,'status'=>'rejected']);
         $this->assertDatabaseMissing('authcentral_identity_binding_logs',['user_id'=>$target->id]);
     }
+
+    public function test_signin_gate_preserves_local_login_and_rejects_inflight_callback_without_provider_contact(): void
+    {
+        $this->provider();
+        config(['authentication.authcentral.sso_signin_enabled'=>false, 'branding.theme_settings.show_regular_login'=>false]);
+        $auth = app(\App\Services\AuthenticationService::class);
+        $this->assertFalse($auth->ssoSignInEnabled());
+        $this->assertTrue($auth->showLocalLogin());
+        $user = $this->user('System');
+        $mock = new \GuzzleHttp\Handler\MockHandler([
+            new \GuzzleHttp\Psr7\Response(200, [], json_encode(['user'=>['id'=>7501,'email'=>$user->email,'status'=>'active']])),
+        ]);
+        $this->app->instance(\GuzzleHttp\Client::class,new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create($mock)]));
+        $this->get(route('authcentral.start'))->assertRedirect(route('login'))->assertSessionHasErrors('login');
+        $state = str_repeat('a',64);
+        $this->withSession(['authcentral_sso_state'=>['value'=>$state,'expires'=>now()->addMinutes(5)->timestamp]])
+            ->get(route('auth.callback',['token'=>'synthetic-token','state'=>$state]))->assertRedirect(route('login'))->assertSessionMissing('authcentral_sso_state');
+        $this->assertCount(1,$mock);
+        $this->assertGuest();
+        $this->post(route('regular.login'),['email'=>$user->email,'password'=>'Local-review-password'])->assertRedirect();
+        $this->assertAuthenticatedAs($user);
+        $this->assertTrue($user->fresh()->hasRole('System'));
+    }
+
+    public function test_regular_institution_never_activates_sso_and_does_not_query_provider(): void
+    {
+        config(['authentication.method'=>'regular','authentication.authcentral.sso_signin_enabled'=>false,
+            'database.connections.authcentral'=>['driver'=>'invalid-test-driver']]);
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('authorization:cutover-readiness',['--json'=>true]));
+        $report = json_decode(\Illuminate\Support\Facades\Artisan::output(),true,512,JSON_THROW_ON_ERROR);
+        $this->assertSame('not_applicable',$report['status']);
+        config(['authentication.authcentral.sso_signin_enabled'=>true]);
+        $this->assertFalse(app(\App\Services\AuthenticationService::class)->ssoSignInEnabled());
+        $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('authorization:cutover-readiness',['--json'=>true]));
+        $this->assertSame('blocked',json_decode(\Illuminate\Support\Facades\Artisan::output(),true)['status']);
+    }
+
+    public function test_cutover_readiness_is_read_only_conservative_and_does_not_approve_release(): void
+    {
+        $remote = $this->provider();
+        config(['authentication.authcentral.sso_signin_enabled'=>false,'authentication.password_sync.enabled'=>false,
+            'authentication.authcentral.registry_enabled'=>false,'app.url'=>'https://college.example.test',
+            'branding.theme_settings.show_regular_login'=>true]);
+        $admin = $this->user('System');
+        $reviewer = $this->user('System');
+        $before = DB::table('authcentral_identity_binding_logs')->count();
+        $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('authorization:cutover-readiness',['--json'=>true]));
+        $report = json_decode(\Illuminate\Support\Facades\Artisan::output(),true);
+        $this->assertSame('blocked',$report['status']);
+        $this->assertSame(2,$report['other_accounts_requiring_scope_review']);
+        $this->assertSame($before,DB::table('authcentral_identity_binding_logs')->count());
+        $this->assertStringNotContainsString($admin->email,\Illuminate\Support\Facades\Artisan::output());
+        foreach ([$admin,$reviewer] as $n=>$user) {
+            $externalId = 7502+$n;
+            $remote->table('users')->insert(['id'=>$externalId,'email'=>$user->email,'status'=>'active','email_verified_at'=>now()->toIso8601String()]);
+            app(AuthCentralIdentity::class)->bindVerified($user->id,$externalId);
+        }
+        $this->assertSame(0, \Illuminate\Support\Facades\Artisan::call('authorization:cutover-readiness',['--json'=>true]));
+        $report = json_decode(\Illuminate\Support\Facades\Artisan::output(),true);
+        $this->assertSame('manual_acceptance_required',$report['status']);
+        $this->assertSame(2,$report['verified_provider_bindings']);
+        $this->assertFalse(app(\App\Services\AuthenticationService::class)->ssoSignInEnabled());
+        $this->assertSame($before+2,DB::table('authcentral_identity_binding_logs')->count());
+        config(['authentication.authcentral.api_url'=>'https://authcentral.example.test/api/user']);
+        $this->assertSame(1, \Illuminate\Support\Facades\Artisan::call('authorization:cutover-readiness',['--json'=>true]));
+        $report = json_decode(\Illuminate\Support\Facades\Artisan::output(),true);
+        $this->assertFalse($report['checks']['secure_verified_identity_endpoint']);
+        $this->assertNull($report['verified_provider_bindings']);
+    }
+
+    public function test_approved_sso_stage_can_start_only_in_authcentral_mode(): void
+    {
+        $this->provider();
+        config(['authentication.authcentral.sso_signin_enabled'=>true]);
+        $response = $this->get(route('authcentral.start'))->assertRedirect();
+        $url = $response->headers->get('Location');
+        $this->assertSame('authcentral.example.test',parse_url($url,PHP_URL_HOST));
+        parse_str(parse_url($url,PHP_URL_QUERY),$params);
+        $this->assertSame(64,strlen($params['state']));
+        $response->assertSessionHas('authcentral_sso_state.value',$params['state']);
+    }
 }

@@ -83,9 +83,19 @@ class AuthenticationService
     }
 
     /**
-     * Get the AuthCentral login URL with callback redirect.
-     * Available regardless of current AUTH_METHOD setting for user flexibility.
+     * General SSO is explicitly enabled only after institutional acceptance.
      */
+    public function ssoSignInEnabled(): bool
+    {
+        return $this->isAuthCentral() && config('authentication.authcentral.sso_signin_enabled') === true;
+    }
+
+    public function showLocalLogin(): bool
+    {
+        return ! $this->ssoSignInEnabled() || config('branding.theme_settings.show_regular_login', true);
+    }
+
+    /** Get the locally initiated AuthCentral sign-in URL. */
     public function getAuthCentralLoginUrl(): string
     {
         return route('authcentral.start');

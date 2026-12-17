@@ -495,6 +495,7 @@ class AuthorizationIntegrityTest extends TestCase
             $role = Role::firstOrCreate(['name'=>'System','guard_name'=>'web']);
             $user->assignRole($role);
             $service = app(\App\Services\Authorization\AuthCentralIdentity::class);
+            config(['authentication.method'=>'authcentral','authentication.authcentral.sso_signin_enabled'=>true]);
             $base = ['id'=>5500,'email'=>$user->email,'status'=>'active','name'=>'Synthetic','password'=>'Remote-injected-password'];
             $mock = new \GuzzleHttp\Handler\MockHandler(array_map(fn ($identity)=>new \GuzzleHttp\Psr7\Response(200, [], json_encode(['user'=>$identity])), [
                 $base, array_merge($base,['id'=>5501]), array_merge($base,['status'=>'inactive']), $base,
@@ -595,6 +596,7 @@ class AuthorizationIntegrityTest extends TestCase
     {
         DB::beginTransaction();
         try {
+            config(['authentication.method'=>'authcentral','authentication.authcentral.sso_signin_enabled'=>true]);
             $user = User::factory()->create();
             app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id, 12345);
             $mock = new \GuzzleHttp\Handler\MockHandler([

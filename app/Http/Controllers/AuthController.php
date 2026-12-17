@@ -20,6 +20,10 @@ class AuthController extends Controller
 
     public function start(Request $request)
     {
+        if (! $this->authService->ssoSignInEnabled()) {
+            return redirect()->route('login')->withErrors(['login'=>'AuthCentral sign-in is not enabled. Please use your College360 login.']);
+        }
+
         try {
             app(\App\Services\Authorization\AuthCentralIdentity::class)->issuer();
             $state = bin2hex(random_bytes(32));
@@ -48,6 +52,12 @@ class AuthController extends Controller
             || ! hash_equals($expected['value'], $state)) {
             $request->session()->forget('authcentral_link_intent');
             return redirect()->route('login')->withErrors(['login'=>'Sign-in request expired or invalid. Start again.']);
+        }
+
+        // Linking is a separate, locally authenticated dual-proof flow.
+        // Closing the sign-in gate also invalidates sign-in callbacks already in flight.
+        if (! $this->authService->ssoSignInEnabled() && ! $request->session()->has('authcentral_link_intent')) {
+            return redirect()->route('login')->withErrors(['login'=>'AuthCentral sign-in is not enabled. Please use your College360 login.']);
         }
 
         // Get the token from AuthCentral

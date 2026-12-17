@@ -44,4 +44,16 @@ class PnmttProductionEnvironmentTest extends TestCase
             unlink($path);
         }
     }
+
+    public function test_legacy_environment_script_is_held_before_any_production_configuration(): void
+    {
+        $script = dirname(__DIR__, 2).'/.github/scripts/configure-pnmtc-authcentral.php';
+        $process = proc_open([PHP_BINARY, $script], [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($process);
+        $output = stream_get_contents($pipes[1]).stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $this->assertSame(1, proc_close($process));
+        $this->assertStringContainsString('on hold pending reviewed paired cutover', $output);
+    }
 }
