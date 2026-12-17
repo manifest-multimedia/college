@@ -20,7 +20,7 @@ class CanteenSessionTest extends TestCase
 
     public function test_college_credentials_issue_scoped_session_and_logout_revokes_only_that_token(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         $other = $user->createToken('other', ['canteen:access'], now()->addHours(1));
         $login = $this->postJson('/api/v1/canteen/login', ['username' => $user->email, 'password' => 'password'])
             ->assertOk()->assertJsonPath('access', 'canteen_attendant');
@@ -37,7 +37,7 @@ class CanteenSessionTest extends TestCase
 
     public function test_other_tokens_and_cookie_sessions_cannot_access_canteen(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         $token = $user->createToken('unrelated', ['other:access'])->plainTextToken;
         $this->withToken($token)->getJson('/api/v1/canteen/session')->assertForbidden();
         app('auth')->forgetGuards();
@@ -47,7 +47,7 @@ class CanteenSessionTest extends TestCase
 
     public function test_email_linked_students_are_rejected_even_without_user_id(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         Student::create(['student_id' => 'PNMTC/DA/RGN/25/26/099', 'first_name' => 'Fictional', 'last_name' => 'Student', 'status' => 'active', 'email' => $user->email]);
         $this->postJson('/api/v1/canteen/login', ['username' => $user->email, 'password' => 'password'])->assertForbidden();
     }
@@ -55,7 +55,7 @@ class CanteenSessionTest extends TestCase
     public function test_password_change_and_two_factor_accounts_require_college_review(): void
     {
         foreach (['force_password_change' => true, 'two_factor_confirmed_at' => now()] as $field => $value) {
-            $user = User::factory()->create();
+            $user = User::factory()->create()->givePermissionTo('canteen.access');
             $user->forceFill([$field => $value])->save();
             $this->postJson('/api/v1/canteen/login', ['username' => $user->email, 'password' => 'password'])->assertForbidden();
         }
@@ -63,22 +63,49 @@ class CanteenSessionTest extends TestCase
 
     public function test_eligibility_is_rechecked_after_token_issue(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         $token = $user->createToken('canteen-app', ['canteen:access'], now()->addHours(1))->plainTextToken;
         $user->forceFill(['force_password_change' => true])->save();
         $this->withToken($token)->getJson('/api/v1/canteen/session')->assertForbidden();
     }
 
+    public function test_roleless_and_unapproved_staff_are_denied(): void
+    {
+        $role = \Spatie\Permission\Models\Role::findOrCreate('Staff', 'web');
+        foreach ([User::factory()->create(), User::factory()->create()->assignRole($role)] as $user) {
+            $this->postJson('/api/v1/canteen/login', ['username' => $user->email, 'password' => 'password'])->assertForbidden();
+        }
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+    }
+
+    public function test_direct_and_inherited_permission_revocation_blocks_existing_tokens(): void
+    {
+        $role = \Spatie\Permission\Models\Role::findOrCreate('Canteen Attendant', 'web');
+        $role->givePermissionTo('canteen.access');
+        foreach ([User::factory()->create()->givePermissionTo('canteen.access'), User::factory()->create()->assignRole($role)] as $user) {
+            $token = $user->createToken('canteen-app', ['canteen:access'], now()->addHour())->plainTextToken;
+            app('auth')->forgetGuards();
+            $this->withToken($token)->getJson('/api/v1/canteen/session')->assertOk();
+            if ($user->hasRole($role)) {
+                $role->revokePermissionTo('canteen.access');
+            } else {
+                $user->revokePermissionTo('canteen.access');
+            }
+            app('auth')->forgetGuards();
+            $this->withToken($token)->getJson('/api/v1/canteen/session')->assertForbidden();
+        }
+    }
+
     public function test_expired_tokens_are_rejected(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         $token = $user->createToken('canteen-app', ['canteen:access'], now()->subMinute())->plainTextToken;
         $this->withToken($token)->getJson('/api/v1/canteen/session')->assertUnauthorized();
     }
 
     public function test_request_id_replay_is_scoped_to_attendant_device_index_and_method(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         $token = $user->createToken('canteen-app', ['canteen:access'], now()->addHours(1))->plainTextToken;
         $payload = ['index_number' => 'PNMTC/DA/RGN/25/26/999', 'verification_method' => 'manual', 'device_id' => 'test-device', 'client_request_id' => (string) Str::uuid()];
         $this->withToken($token)->postJson('/api/v1/canteen/verify', $payload)->assertOk()->assertJsonPath('replay', false);
@@ -87,7 +114,7 @@ class CanteenSessionTest extends TestCase
             $this->withToken($token)->postJson('/api/v1/canteen/verify', array_replace($payload, [$key => $value]))->assertStatus(409);
         }
         app('auth')->forgetGuards();
-        $other = User::factory()->create()->createToken('canteen-app', ['canteen:access'], now()->addHours(1))->plainTextToken;
+        $other = User::factory()->create()->givePermissionTo('canteen.access')->createToken('canteen-app', ['canteen:access'], now()->addHours(1))->plainTextToken;
         $this->withToken($other)->postJson('/api/v1/canteen/verify', $payload)->assertStatus(409);
         $this->assertDatabaseCount('canteen_verifications', 1);
     }

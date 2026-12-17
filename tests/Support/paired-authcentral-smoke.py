@@ -192,6 +192,7 @@ foreach(json_decode(getenv('PAIRED_IDS'),true) as $name=>$remote){
  if($name==='student') {$u->assignRole($student); App\\Models\\Student::withoutEvents(fn()=>App\\Models\\Student::create(['student_id'=>'SYNTH/PAIRED/001','first_name'=>'Synthetic','last_name'=>'Student','email'=>$u->email,'user_id'=>$u->id,'status'=>'active']));}
  elseif($name!=='revoked') $u->assignRole($roles);
  if($name==='staff')$u->givePermissionTo($perm);
+ if($name==='canteen')$u->givePermissionTo('canteen.access');
  if(!in_array($name,['unbound','student']))app(App\\Services\\Authorization\\AuthCentralIdentity::class)->bindVerified($u->id,$remote,'synthetic-test');
  $ids[$name]=$u->id;
 }
@@ -315,11 +316,12 @@ echo 'PAIRED_RESULT:'.json_encode($result);
         r=post(client(),college_url+"/api/v1/canteen/login",json={"username":"unbound@example.test","password":PASSWORD},headers={"Accept":"application/json"})
         check(r.status_code==401,"unbound canteen credential denied")
         r=post(client(),college_url+"/api/v1/canteen/login",json={"username":"revoked@example.test","password":PASSWORD},headers={"Accept":"application/json"})
-        canteen_roleless_blocker=r.status_code==200
-        if canteen_roleless_blocker:
-            print("BLOCKER: roleless non-student account can receive a canteen token under current negative-check policy",flush=True)
-        else:
-            check(r.status_code in (401,403),"roleless canteen account denied")
+        check(r.status_code==403,"roleless canteen account denied")
+        php(COLLEGE,ce,r"""
+$u=App\Models\User::where('email','canteen@example.test')->firstOrFail();$u->revokePermissionTo('canteen.access');echo 'PAIRED_RESULT:'.json_encode(true);
+""")
+        r=s.get(college_url+"/api/v1/canteen/session",headers={"Authorization":"Bearer "+tok,"Accept":"application/json"},timeout=20)
+        check(r.status_code==403,"existing canteen token denied after permission revocation")
         # Provider's real password update event reaches College over TLS; local binding is enforced.
         ae["PAIRED_NEW"]=NEW_PASSWORD
         php(auth,ae,"""
@@ -342,8 +344,6 @@ $u=App\\Models\\User::where('email','staff@example.test')->firstOrFail();$u->upd
         check(path(finish) in ("/dashboard","/portal") and authorized(s),"local login during provider outage, revoked role remains revoked")
         check(snapshot()["revoked@example.test"]==original["revoked@example.test"],"revoked entitlements not restored by fallback")
         print("PAIRED HTTPS CORE ACCEPTANCE PASSED",flush=True)
-        if canteen_roleless_blocker:
-            raise SystemExit("CUTOVER BLOCKED: approve and enforce positive canteen entitlement before release")
 
 if __name__=="__main__":
     main()

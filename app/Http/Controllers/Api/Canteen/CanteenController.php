@@ -47,7 +47,7 @@ class CanteenController extends Controller
 
         // Student portal accounts must not obtain canteen API tokens.
         if (! EnsureCanteenAccess::eligible($user)) {
-            return response()->json(['message' => 'Canteen access is limited to staff accounts.'], 403);
+            return response()->json(['message' => 'Explicit canteen access permission is required.'], 403);
         }
 
         if (filled($data['device_id'] ?? null)) {

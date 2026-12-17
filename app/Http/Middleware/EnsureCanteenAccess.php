@@ -13,7 +13,8 @@ class EnsureCanteenAccess
     {
         // College360 owns account roles; do not trust the legacy users.role field.
         $studentRole = config('branding.roles.student_default', 'Student');
-        return ! $user->hasRole($studentRole)
+        return $user->checkPermissionTo('canteen.access', 'web')
+            && ! $user->hasRole($studentRole)
             && ! Student::query()->where('user_id', $user->id)
                 ->when(filled($user->email), fn ($q) => $q->orWhere('email', $user->email))->exists()
             && ! $user->force_password_change

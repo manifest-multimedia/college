@@ -145,3 +145,22 @@ unmerged until a specific rollout window is approved.
 - No production credentials, role changes, configuration, databases or exams
   were touched. Production pilot, MFA-aware linking for existing protected accounts,
   actual exam acceptance and per-institution readiness remain outstanding.
+
+### Phase 4B.1 — canteen entitlement remediation (2026-12-17)
+
+The approved policy requires the explicit local web-guard permission
+`canteen.access` (direct or inherited). The migration defines it without
+granting it to existing accounts. Login and every protected canteen API
+request check this permission in addition to existing student, MFA and
+mandatory password-change restrictions. Existing bearer tokens cannot
+authorize requests after permission removal. Before rollout, each institution
+must approve its attendant roster and assign access through audited local
+administration; do not automatically grant it to staff or administrators.
+Offline device behavior remains subject to separate operational acceptance.
+
+Paired disposable MySQL HTTPS acceptance passed all 30 checks, including
+roleless denial and existing-token denial after revocation. The subsequent
+fresh MySQL canteen regression suite passed 59 tests / 247 assertions after
+explicit permission cache invalidation was added to the migration.
+Browser/JavaScript, examination acceptance and institutional rollout remain
+pending. No production changes were made.

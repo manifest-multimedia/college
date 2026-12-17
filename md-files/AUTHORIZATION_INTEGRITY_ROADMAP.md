@@ -63,3 +63,11 @@
 **Phase 4B evidence (2026-12-17):** 28 real loopback HTTPS/HTTP paired checks passed using disposable MySQL schemas and actual provider/College sessions, including verified sign-in, replay and mismatched identity rejection, provider and local MFA, forced change, dual-proof student binding, roles/direct grants preserved, real credential webhooks, canteen session and outage fallback. Fixed College-local MFA bypass and AuthCentral challenge layout in drafts. College regression 38 tests / 328 assertions; compatibility 17 / 48 (four overlap); AuthCentral 5 / 37. **Blocker:** current canteen eligibility allows roleless non-student accounts to obtain tokens, reproduced in paired test; the harness intentionally fails on this policy. Approve positive canteen entitlement and test revocation before 4B completion. Actual browser JavaScript/visual acceptance and exam submission remain separate gates. See [cutover evidence](../docs/authorization-cutover.md).
 
 **Resume point:** complete Phase 4B canteen entitlement policy, permission/revocation tests and outstanding browser/exam acceptance. Then Phase 4C institution-specific read-only inventories, verified operator review and approved cutover plan, followed by 4D pilot and wider release. PNMTC aggregate inventory done; no live role assignments, credentials, configurations or exams were changed.
+
+**Phase 4B.1 update (2026-12-17):** positive canteen entitlement implemented
+with explicit local `canteen.access`, no automatic grants, and request-time
+revocation enforcement. Paired HTTPS acceptance passed 30 checks; fresh
+MySQL canteen regression passed 59 tests / 247 assertions after migration
+cache invalidation. This supersedes the earlier canteen policy blocker.
+Resume at Phase 4B.2 browser and examination acceptance; approved attendant
+rosters remain a Phase 4C deployment prerequisite.
