@@ -216,3 +216,15 @@ permission or recorded migrations in the inspected new migration ranges.
 This is a schema collision preflight, not a populated-database migration
 rehearsal or a backup/restore verification. PNMTC SSO continuity and attendant
 entitlements remain release blockers. No production changes were made.
+
+### Populated database rehearsal (2026-12-17)
+Four private workstation backups (PNMTC, MHTIA, DNSA and AuthCentral)
+passed gzip and SHA-256 verification and isolated restoration. All three
+College databases passed nine additive migrations, rollback and reapplication.
+Sorted row-stream SHA-256 comparisons matched for model_has_roles,
+model_has_permissions, role_has_permissions, exam_sessions,
+exam_session_questions and user ID/password pairs at every stage.
+AuthCentral restored 1487 users and reported no pending migrations.
+The rehearsal used MySQL 8.4, not production 8.0.46. Rollback tests did
+not cover newly accumulated authorization logs or bindings; prefer a
+compatible application rollback retaining additive schema. No live changes.
