@@ -3,6 +3,10 @@ name: Authorization integrity acceptance
 on:
   pull_request:
     paths:
+      - 'composer.json'
+      - 'composer.lock'
+      - 'package.json'
+      - 'package-lock.json'
       - 'app/Services/Authorization/**'
       - 'app/Console/Commands/AuthCentralCutoverReadiness.php'
       - 'resources/views/custom-auth/themes/**/login.blade.php'
