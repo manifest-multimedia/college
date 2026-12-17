@@ -14,13 +14,16 @@ class AuthCentralAuthorizationBoundaryTest extends TestCase
 
     public function test_authcentral_login_does_not_replace_college360_roles(): void
     {
-        Role::create(['name' => 'System', 'guard_name' => 'web']);
-        Role::create(['name' => 'Staff', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'System', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'Staff', 'guard_name' => 'web']);
 
         $user = User::factory()->create(['email' => 'roles@example.test']);
         $user->assignRole('System');
+        config(['authentication.authcentral.identity_namespace'=>'test-college']);
+        app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id,900);
 
         app(AuthenticationService::class)->createOrUpdateAuthCentralUser([
+            'id'=>900, 'status'=>'active',
             'name' => 'Updated by SSO',
             'email' => $user->email,
         ], ['Staff']);
@@ -29,17 +32,13 @@ class AuthCentralAuthorizationBoundaryTest extends TestCase
         $this->assertFalse($user->fresh()->hasRole('Staff'));
     }
 
-    public function test_first_time_authcentral_login_uses_college360_default_role_not_remote_role(): void
+    public function test_first_time_authcentral_login_requires_review_and_does_not_provision_roles(): void
     {
-        Role::create(['name' => 'Staff', 'guard_name' => 'web']);
-        Role::create(['name' => 'System', 'guard_name' => 'web']);
-
-        $user = app(AuthenticationService::class)->createOrUpdateAuthCentralUser([
-            'name' => 'New SSO User',
-            'email' => 'new-sso-user@example.test',
+        config(['authentication.authcentral.identity_namespace'=>'test-college']);
+        $this->expectException(\DomainException::class);
+        app(AuthenticationService::class)->createOrUpdateAuthCentralUser([
+            'id'=>901, 'status'=>'active',
+            'name'=>'New SSO User', 'email'=>'new-sso-user@example.test',
         ], ['System']);
-
-        $this->assertTrue($user->hasRole('Staff'));
-        $this->assertFalse($user->hasRole('System'));
     }
 }

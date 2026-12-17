@@ -17,7 +17,7 @@ class CanteenAuthenticationProviderTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['authentication.method' => 'authcentral', 'authentication.authcentral.credential_verify_url' => $this->endpoint, 'authentication.authcentral.service_key' => str_repeat('k', 64), 'authentication.authcentral.ca_file' => null]);
+        config(['authentication.method' => 'authcentral', 'authentication.authcentral.identity_namespace' => 'canteen-test', 'authentication.authcentral.credential_verify_url' => $this->endpoint, 'authentication.authcentral.service_key' => str_repeat('k', 64), 'authentication.authcentral.ca_file' => null]);
         Http::preventStrayRequests();
     }
 
@@ -30,6 +30,7 @@ class CanteenAuthenticationProviderTest extends TestCase
     {
         $user = User::factory()->create();
         $original = $user->password;
+        app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id, 900);
         Http::fake([$this->endpoint => Http::response(['authenticated' => true, 'user' => ['id' => 900, 'email' => $user->email, 'name' => 'Identity Name', 'roles' => ['Super Admin']]])]);
         $this->login($user)->assertOk()->assertJsonPath('user.id', $user->id)->assertJsonPath('access', 'canteen_attendant');
         $this->assertSame($original, $user->fresh()->password);
@@ -67,7 +68,7 @@ class CanteenAuthenticationProviderTest extends TestCase
     public function test_remote_identity_must_map_to_an_existing_college_account(): void
     {
         $user = User::factory()->create();
-        Http::fake([$this->endpoint => Http::response(['authenticated' => true, 'user' => ['email' => 'unregistered@example.test']])]);
+        Http::fake([$this->endpoint => Http::response(['authenticated' => true, 'user' => ['id'=>900,'email' => $user->email]])]);
         $this->login($user)->assertUnauthorized();
         $this->assertDatabaseCount('users', 1);
         $this->assertDatabaseCount('personal_access_tokens', 0);

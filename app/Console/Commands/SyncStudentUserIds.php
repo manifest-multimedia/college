@@ -118,14 +118,8 @@ class SyncStudentUserIds extends Command
                         $user = User::where('email', $student->email)->first();
 
                         if ($user) {
-                            // Case 1: User exists, update student's user_id
-                            if (! $isDryRun) {
-                                $student->user_id = $user->id;
-                                $student->save();
-                            }
-
-                            $this->logInfo("Updated student ID {$student->id} with user_id {$user->id}", $isDryRun);
-                            $updated++;
+                            $this->logWarning("Student ID {$student->id} has an existing email match requiring verified linkage; skipped.", $isDryRun);
+                            $skipped++;
                         } else {
                             // Case 2: No user exists, create one
                             $name = $student->full_name ?? $student->first_name.' '.$student->last_name ?? 'Student '.$student->id;

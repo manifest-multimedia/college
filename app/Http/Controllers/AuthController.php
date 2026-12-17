@@ -2,14 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\User;
 use App\Services\AuthenticationService;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
-use Spatie\Permission\Models\Role;
 
 class AuthController extends Controller
 {
@@ -20,6 +18,20 @@ class AuthController extends Controller
         $this->authService = $authService;
     }
 
+    public function start(Request $request)
+    {
+        try {
+            app(\App\Services\Authorization\AuthCentralIdentity::class)->issuer();
+            $state = bin2hex(random_bytes(32));
+            $url = $this->authService->getAuthCentralProviderUrl($state);
+            $request->session()->forget('authcentral_link_intent');
+            $request->session()->put('authcentral_sso_state', ['value'=>$state, 'expires'=>now()->addMinutes(10)->timestamp]);
+            return redirect()->away($url)->withHeaders(['Cache-Control'=>'no-store, private','Referrer-Policy'=>'no-referrer']);
+        } catch (\DomainException) {
+            return redirect()->route('login')->withErrors(['login'=>'AuthCentral is not configured for this institution.']);
+        }
+    }
+
     public function handleCallback(Request $request, Client $client)
     {
         // Log AuthCentral callback attempt for monitoring
@@ -28,8 +40,15 @@ class AuthController extends Controller
             'ip' => $request->ip(),
         ]);
 
-        // Note: AuthCentral SSO is always available regardless of AUTH_METHOD setting
-        // This allows users flexibility to choose between SSO and direct email/password login
+        // Consume the session-bound state even on failure. A callback without
+        // a locally initiated sign-in must never authenticate an account.
+        $expected = $request->session()->pull('authcentral_sso_state');
+        $state = $request->input('state');
+        if (! is_array($expected) || ! is_string($state) || ($expected['expires'] ?? 0) < now()->timestamp
+            || ! hash_equals($expected['value'], $state)) {
+            $request->session()->forget('authcentral_link_intent');
+            return redirect()->route('login')->withErrors(['login'=>'Sign-in request expired or invalid. Start again.']);
+        }
 
         // Get the token from AuthCentral
         $token = $request->get('token');
@@ -41,19 +60,24 @@ class AuthController extends Controller
                 ->withErrors(['login' => 'Authentication failed: No token received.']);
         }
 
-        // Initialize Guzzle client
-
+        $url = $this->authService->getAuthCentralApiUrl();
+        $parts = parse_url($url);
+        if (! $parts || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host']) || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment']) || ($parts['path'] ?? '') !== '/api/v1/college/sso-identity') {
+            return redirect()->route('login')->withErrors(['login' => 'Authentication provider is not configured securely.']);
+        }
 
         try {
             // Send the request to AuthCentral with the Bearer token
-            $response = $client->request('GET', $this->authService->getAuthCentralApiUrl(), [
+            $response = $client->request('GET', $url, [
                 'connect_timeout' => 5,
                 'timeout' => 10,
                 'allow_redirects' => false,
+                'verify' => config('authentication.authcentral.ca_file') ?: true,
                 'headers' => [
                     'Accept' => 'application/json',
                     'Content-Type' => 'application/json',
                     'Authorization' => 'Bearer '.$token,
+                    'X-College-SSO-State'=>$state,
                 ],
             ]);
 
@@ -64,45 +88,18 @@ class AuthController extends Controller
                 // Log the complete response for debugging
                 Log::info('AuthCentral identity response received');
 
-                // Extract user data from the new response structure
-                $userData = null;
-                $roles = [];
-
-                // Handle the new response format where user is inside response.user
-                if (isset($responseData['response']) && isset($responseData['response']['user'])) {
-                    $userData = $responseData['response']['user'];
-
-                    // Get roles either from response.roles or response.user.role_names
-                    if (isset($responseData['response']['roles'])) {
-                        $roles = $responseData['response']['roles'];
-                    } elseif (isset($userData['role_names'])) {
-                        $roles = $userData['role_names'];
-                    } elseif (isset($userData['roles'])) {
-                        // For complex role objects, extract just the names
-                        $roles = array_map(function ($role) {
-                            return is_array($role) ? $role['name'] : $role;
-                        }, $userData['roles']);
-                    }
-                } else {
-                    // Fall back to old format or direct structure
-                    $userData = $responseData['user'] ?? $responseData;
-                    $roles = $responseData['roles'] ?? [];
-                }
-
-                // Log extracted data
-
+                $userData = $responseData['response']['user'] ?? $responseData['user'] ?? $responseData;
 
                 // Validate user data has required fields
-                if ($userData && isset($userData['email']) && isset($userData['name'])) {
-                    // Extract password if provided by AuthCentral (for synchronization)
-                    $password = $userData['password'] ?? null;
-
-                    // Use AuthenticationService to create/update user
-                    $user = $this->authService->createOrUpdateAuthCentralUser(
-                        $userData,
-                        is_array($roles) ? $roles : [$roles],
-                        $password
-                    );
+                if (is_array($userData) && isset($userData['email'])) {
+                    if ($request->session()->has('authcentral_link_intent')) {
+                        app(AuthCentralLinkController::class)->finish($request, $userData);
+                        return redirect()->route('dashboard')->with('success', 'AuthCentral identity linked. Your access is unchanged.');
+                    }
+                    $user = $this->authService->createOrUpdateAuthCentralUser($userData);
+                    if (Auth::check() && Auth::id() !== $user->id) {
+                        throw new \DomainException('Cannot switch an authenticated local session through SSO.');
+                    }
 
                     // Authenticate user access
                     Auth::login($user);
@@ -128,7 +125,12 @@ class AuthController extends Controller
             } else {
                 return redirect()->route('login')->withErrors(['login' => 'Authentication server error.']);
             }
+        } catch (\DomainException $e) {
+            $request->session()->forget('authcentral_link_intent');
+            Log::notice('AuthCentral sign-in rejected: identity binding or account state requires review.');
+            return redirect()->route('login')->withErrors(['login' => 'This AuthCentral account is not verified for College360. Sign in locally and visit /authcentral/link if you are an eligible student, or contact your institution’s IT team.']);
         } catch (GuzzleException $e) {
+            $request->session()->forget('authcentral_link_intent');
             // Log failure with status code and error details
             Log::error('Failed to authenticate with AuthCentral:', [
                 'status' => $e instanceof \GuzzleHttp\Exception\RequestException ? $e->getResponse()?->getStatusCode() : null,

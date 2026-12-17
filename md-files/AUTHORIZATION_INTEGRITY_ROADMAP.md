@@ -13,13 +13,24 @@
 
 **Phase 1 evidence (2026-12-16):** fresh isolated MySQL 8.4 migration passed; 20 authorization tests / 143 assertions and 75 exam regression tests / 583 assertions passed. No production database or live accounts were modified. The combined draft still needs Phase 2–4 acceptance.
 
-## Phase 2 — AuthCentral identity and synchronization boundaries (next)
+## Phase 2 — AuthCentral identity and synchronization boundaries (implemented in draft)
 
-- Exercise genuine staged SSO, regular auth and password/reset flows for an isolated institution. Verify stable external identity before binding an existing account; never bulk-match or recover access solely by email. Review email-based account-linking paths and privileged accounts separately.
-- Integrate the verified identity binding primitive into the supported SSO flow; define what occurs on missing, unbound or conflicting identities.
-- Ensure outbound role projection is restricted to the correct institution and application, retains other applications' assignments, and is not implicitly triggered by credential-only operations. Review remote synchronization after commit, ordering, retry/failure handling, rollback and outages.
-- Review and restrict non-runtime/demo/bootstrap authorization writers and any seed or maintenance scripts. Do not use testing/demo account commands in production.
-- Acceptance: no entitlement mutation on repeated logins, password resets, service outages or remote identity mismatch; no cross-tenant changes. Document migration and rollout compatibility for regular authentication.
+**College PR #19 and companion [AuthCentral PR #1](https://github.com/manifest-multimedia/authcentral/pull/1). Do not merge or deploy independently.**
+
+- College SSO now requires an explicit provider namespace, a stable external ID bound to the local account, matching current email and active remote identity. SSO does not provision a College account, infer entitlement, import role claims or accept a remote password field. Unknown, conflicting and inactive identities fail closed.
+- Initiate SSO with a session-bound expiring state; AuthCentral issues a short-lived, state-bound, one-time credential, consumed through the dedicated HTTPS identity endpoint. Legacy generic provider tokens are not accepted by College.
+- Eligible locally signed-in students may explicitly link via `/authcentral/link` after confirming their current College password and signing in to AuthCentral with verified matching email. This requires exactly one active, explicitly linked student record, only the Student role, no direct grants, no mandatory password change or locally confirmed MFA. The binding is audited. Staff, privileged, MFA, missing/ambiguous and historic accounts require review; never bulk bind by email. Regular auth remains local.
+- Password events carry stable ID and issuer, run after commit, verify the remote current password and active matching identity, and cannot write role assignments. Stale, wrong-issuer or unbound requests are rejected. Outbound sync locks the current local identity/password and bound remote account; calls with pending local transactions or superseded passwords are skipped. No plaintext retry queue. Partial provider outages require a fresh, approved credential retry; do not silently report remote success.
+- AuthCentral's Spatie role assignments are global. College deliberately stops all such writes, including the legacy command and credential-triggered projection. Definition registry publication is opt-in, scoped by a unique application identifier, off by default, and after commit; leave it off until receiver key isolation, ordering and retry behavior are independently reviewed.
+- Existing account reuse in student imports, student-ID sync and password reset cannot establish an account link solely from an email match. Legacy demo commands refuse production environments. Regular institutions do not call AuthCentral for credentials.
+- Phase 2 automated results (2026-12-17): isolated MySQL 24 authorization tests / 191 assertions; 12 authentication/canteen/regular compatibility tests / 35 assertions; 75 exam regression tests / 583 assertions. AuthCentral isolated SQLite 4 contract tests / 26 assertions and 9 credential tests / 34 assertions passed (existing PHP 8.5 PDO deprecation notices). Both repositories need current CI and real staged integration, including MFA, before release.
+
+### Coordinated deployment gates (not performed)
+
+- Existing SSO accounts are **not automatically bound**. Obtain verified ID inventory and binding approvals before cutover. Existing routine email-only remote provisioning is disabled; provide a reviewed admission/provisioning procedure in Phase 3.
+- Configuration must match per institution: `AUTHCENTRAL_IDENTITY_NAMESPACE` on College and `COLLEGE_IDENTITY_NAMESPACE` on AuthCentral (stable across hostname changes); explicit HTTPS `AUTHCENTRAL_API_URL=https://<approved-auth-host>/api/v1/college/sso-identity`; provider `SSO_ALLOWED_CALLBACKS` allowlists actual College callback(s); configured TLS/CA, matching credential-sync key/URL, institution-specific DB access. Do not assume a domain is renewed. Retain regular authentication.
+- Existing PNMTC configuration automation still writes the legacy `/api/user` endpoint and old hostname. Do not run its cutover workflow or enable registry publication until the Phase 4 deployment script has been reviewed and updated for the actual active domains and approved identity inventory.
+- Verify genuine paired staging SSO, repeated login, revoked roles, active/inactive users, MFA login, credential reset, stale/replayed events, provider outage, concurrent changes, browser-based student linking, and rollback. No automatic recovery of historical access.
 
 ## Phase 3 — Institutional reconciliation (read-only first)
 
@@ -42,4 +53,4 @@
 - Validate parallel submissions, durable server acknowledgements, reconciliation of local and server records, invigilation dashboard accuracy and resource usage. Never load-test active production exams without scheduling and explicit approval.
 - Review historical Family Planning discrepancies without inventing missing answers; preserve evidence and obtain institutional approval for any correction.
 
-**Resume point:** Phase 2 after review of the Phase 1 draft and its automated results; no changes to live role assignments or exams during this phase.
+**Resume point:** Phase 3, read-only institution identity and role reconciliation, after review of both drafts and automated results. Phase 4 includes staged real paired integration, deployment configuration review and owner acceptance. No live role assignments, credentials, configurations or exams were changed.

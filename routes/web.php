@@ -89,7 +89,12 @@ Route::middleware(['auth:sanctum', 'role:System|Academic Officer|Administrator|L
 });
 
 // Authentication Routes
+Route::get('/authcentral/start', [AuthController::class, 'start'])->name('authcentral.start');
 Route::get('/auth/callback', [AuthController::class, 'handleCallback'])->name('auth.callback');
+Route::middleware(['auth', 'throttle:5,1'])->group(function () {
+    Route::get('/authcentral/link', [\App\Http\Controllers\AuthCentralLinkController::class, 'show'])->name('authcentral.link');
+    Route::post('/authcentral/link', [\App\Http\Controllers\AuthCentralLinkController::class, 'start'])->name('authcentral.link.start');
+});
 
 // Regular Authentication Routes (only available when AUTH_METHOD=regular)
 Route::middleware('guest')->group(function () {

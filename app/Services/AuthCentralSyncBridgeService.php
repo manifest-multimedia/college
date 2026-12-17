@@ -35,261 +35,121 @@ class AuthCentralSyncBridgeService
             DB::connection('authcentral')->getPdo();
             return $this->isAvailable = true;
         } catch (\Throwable $e) {
-            Log::warning('AuthCentral database connection is not available: ' . $e->getMessage());
+            Log::warning('AuthCentral database connection is not available.', ['exception'=>get_class($e)]);
             return $this->isAvailable = false;
         }
     }
 
     /**
-     * Synchronize a user's password and profile to AuthCentral.
-     *
-     * @param string $email
-     * @param string $plainPassword
-     * @param array $attributes Optional metadata: name, student_id, phone, gender, date_of_birth
-     * @param string|null $roleName Role to assign in AuthCentral (e.g. 'Student', 'Staff')
-     * @return array Result array with success, action (created|updated), and details
-     */
-    public function syncUserCredentials(
-        string $email,
-        string $plainPassword,
-        array $attributes = [],
-        ?string $roleName = null
-    ): array {
-        if (! $this->isAvailable()) {
-            return [
-                'success' => false,
-                'action' => 'skipped',
-                'message' => 'AuthCentral database connection is not configured or unavailable.',
-            ];
-        }
-
-        $email = strtolower(trim($email));
-        if (blank($email) || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            return [
-                'success' => false,
-                'action' => 'failed',
-                'message' => 'Invalid email address provided for AuthCentral sync.',
-            ];
-        }
-
-        try {
-            $authCentralUser = DB::connection('authcentral')
-                ->table('users')
-                ->where('email', $email)
-                ->first();
-
-            $hashedPassword = Hash::make($plainPassword);
-
-            if ($authCentralUser) {
-                // 1. Update existing AuthCentral user
-                $updateData = [
-                    'password' => $hashedPassword,
-                    'updated_at' => now(),
-                ];
-
-                if (! empty($attributes['name']) && empty($authCentralUser->name)) {
-                    $updateData['name'] = $attributes['name'];
-                }
-                if (! empty($attributes['student_id']) && empty($authCentralUser->student_id)) {
-                    $updateData['student_id'] = $attributes['student_id'];
-                }
-                if (! empty($attributes['phone']) && empty($authCentralUser->phone)) {
-                    $updateData['phone'] = $attributes['phone'];
-                }
-
-                DB::connection('authcentral')
-                    ->table('users')
-                    ->where('id', $authCentralUser->id)
-                    ->update($updateData);
-
-                Log::info("Synchronized existing user password to AuthCentral: {$email}", [
-                    'authcentral_user_id' => $authCentralUser->id,
-                    'role' => $roleName,
-                ]);
-
-                return [
-                    'success' => true,
-                    'action' => 'updated',
-                    'authcentral_user_id' => $authCentralUser->id,
-                    'email' => $email,
-                ];
-            }
-
-            // 2. Create new user in AuthCentral
-            $name = $attributes['name'] ?? explode('@', $email)[0];
-            $studentId = $attributes['student_id'] ?? null;
-            $phone = $attributes['phone'] ?? null;
-            $gender = ! empty($attributes['gender']) && in_array(strtolower($attributes['gender']), ['male', 'female', 'other'])
-                ? strtolower($attributes['gender'])
-                : null;
-            $dob = $attributes['date_of_birth'] ?? null;
-
-            $newUserId = DB::connection('authcentral')->table('users')->insertGetId([
-                'name' => $name,
-                'email' => $email,
-                'student_id' => $studentId,
-                'phone' => $phone,
-                'gender' => $gender,
-                'date_of_birth' => $dob,
-                'status' => 'active',
-                'password' => $hashedPassword,
-                'email_verified_at' => now(),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-
-            Log::info("Provisioned new user in AuthCentral: {$email}", [
-                'authcentral_user_id' => $newUserId,
-                'role' => null,
-                'student_id' => $studentId,
-            ]);
-
-            return [
-                'success' => true,
-                'action' => 'created',
-                'authcentral_user_id' => $newUserId,
-                'email' => $email,
-            ];
-        } catch (\Throwable $e) {
-            Log::error("Failed to sync user to AuthCentral: {$email}", [
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
-            ]);
-
-            return [
-                'success' => false,
-                'action' => 'error',
-                'message' => $e->getMessage(),
-                'email' => $email,
-            ];
-        }
-    }
-
-    /**
-     * Synchronize a student model and password to AuthCentral.
-     */
-    public function syncStudent(Student $student, string $plainPassword): array
-    {
-        $user = $student->user_id ? User::find($student->user_id) : null;
-        $email = $student->email ?? $user?->email;
-
-        if (blank($email)) {
-            return [
-                'success' => false,
-                'action' => 'skipped',
-                'message' => 'Student has no email address.',
-            ];
-        }
-
-        $attributes = [
-            'name' => $student->full_name ?? $user?->name ?? "{$student->first_name} {$student->last_name}",
-            'student_id' => $student->student_id,
-            'phone' => $student->phone ?? $user?->phone,
-            'gender' => $student->gender,
-            'date_of_birth' => $student->date_of_birth,
-        ];
-
-        $result = $this->syncUserCredentials($email, $plainPassword, $attributes);
-
-        if (($result['success'] ?? false) && $user) {
-            $projection = $this->syncRoleAssignments($user);
-            if (! ($projection['success'] ?? false)) {
-                return array_merge($result, ['success' => false, 'action' => 'partial', 'message' => 'Credentials synchronized; role projection failed.']);
-            }
-        }
-
-        return $result;
-    }
-
-    /**
-     * Synchronize a College User model and password to AuthCentral.
+     * Synchronize credentials only for an explicitly bound local account.
+     * Existing remote accounts are never selected by email, and this method
+     * never provisions remote identities or changes any role assignments.
      */
     public function syncCollegeUser(User $user, string $plainPassword, ?string $roleName = null): array
     {
-        $attributes = [
-            'name' => $user->name,
-            'phone' => $user->phone,
-        ];
-
-        // If user is a student, attach student ID if found
-        if ($user->student) {
-            $attributes['student_id'] = $user->student->student_id;
-            $attributes['phone'] = $attributes['phone'] ?? $user->student->phone;
-            $attributes['gender'] = $user->student->gender;
-            $roleName = $roleName ?? 'Student';
-        }
-
-        $result = $this->syncUserCredentials($user->email, $plainPassword, $attributes);
-
-        if ($result['success'] ?? false) {
-            $projection = $this->syncRoleAssignments($user);
-            if (! ($projection['success'] ?? false)) {
-                return array_merge($result, ['success' => false, 'action' => 'partial', 'message' => 'Credentials synchronized; role projection failed.']);
-            }
-        }
-
-        return $result;
-    }
-
-    /**
-     * Mirror the College360 role set to AuthCentral.
-     *
-     * AuthCentral is an authentication provider for College360; this is a
-     * one-way projection and is never used to decide College360 access.
-     */
-    public function syncRoleAssignments(User $user): array
-    {
         if (! $this->isAvailable()) {
-            return ['success' => false, 'action' => 'skipped', 'message' => 'AuthCentral is unavailable.'];
+            return ['success'=>false, 'action'=>'skipped', 'message'=>'AuthCentral is unavailable.'];
+        }
+        // The two connections cannot share a transaction. Never send an
+        // uncommitted password (or one superseded by a newer local reset).
+        if (DB::connection()->transactionLevel() > 0) {
+            return ['success'=>false, 'action'=>'skipped', 'message'=>'Commit the local credential change before synchronizing.'];
         }
 
         try {
-            $authCentralUser = DB::connection('authcentral')->table('users')
-                ->where('email', strtolower(trim($user->email)))
-                ->first();
-
-            if (! $authCentralUser) {
-                return ['success' => false, 'action' => 'skipped', 'message' => 'User has not been provisioned in AuthCentral.'];
-            }
-
-            $collegeRoleNames = $user->fresh()->getRoleNames()->values()->all();
-            $connection = DB::connection('authcentral');
-            $unmappedRoles = $connection->transaction(function () use ($connection, $authCentralUser, $collegeRoleNames) {
-                $connection->table('users')->where('id', $authCentralUser->id)->lockForUpdate()->first();
-                $remoteRoles = $connection->table('roles')->where('guard_name', 'web')->whereIn('name', $collegeRoleNames)->pluck('id', 'name');
-                $unmapped = array_values(array_diff($collegeRoleNames, $remoteRoles->keys()->all()));
-                if ($unmapped) {
-                    throw new \DomainException('Remote role mapping incomplete.');
+            $identity = app(\App\Services\Authorization\AuthCentralIdentity::class);
+            return DB::transaction(function () use ($user, $plainPassword, $identity) {
+                $local = User::query()->lockForUpdate()->findOrFail($user->id);
+                if ($local->authcentral_issuer !== $identity->issuer() || ! $local->authcentral_user_id) {
+                    return ['success'=>false, 'action'=>'review_required', 'message'=>'Account identity must be verified before credential synchronization.'];
                 }
-                $connection->table('model_has_roles')->where('model_id', $authCentralUser->id)->where('model_type', User::class)->delete();
-                foreach ($remoteRoles as $roleId) {
-                    $connection->table('model_has_roles')->insert(['role_id'=>$roleId,'model_type'=>User::class,'model_id'=>$authCentralUser->id]);
+                if (! Hash::check($plainPassword, $local->password)) {
+                    return ['success'=>false, 'action'=>'stale', 'message'=>'Local credential has changed; synchronization skipped.'];
                 }
-                return $unmapped;
+                $externalId = $identity->identifier($local->authcentral_user_id);
+                $remote = DB::connection('authcentral');
+                return $remote->transaction(function () use ($remote, $identity, $externalId, $local, $plainPassword) {
+                    $account = $remote->table('users')->where('id', $externalId)->lockForUpdate()->first();
+                    if (! $account || ! $identity->emailMatches($local->email, $account->email) || $account->status !== 'active') {
+                        return ['success'=>false, 'action'=>'review_required', 'message'=>'Remote identity does not match an active bound account.'];
+                    }
+                    $remote->table('users')->where('id', $externalId)->update([
+                        'password'=>Hash::make($plainPassword), 'updated_at'=>now(),
+                    ]);
+                    return ['success'=>true, 'action'=>'updated', 'authcentral_user_id'=>$externalId];
+                });
             });
-            Log::info("Mirrored College360 roles to AuthCentral: {$user->email}", [
-                'college_user_id' => $user->id,
-                'roles' => $collegeRoleNames,
-                'unmapped_roles' => $unmappedRoles,
-            ]);
-
-            return ['success' => true, 'action' => 'synced', 'unmapped_roles' => $unmappedRoles];
         } catch (\Throwable $e) {
-            Log::warning("Failed to mirror College360 roles to AuthCentral for {$user->email}: {$e->getMessage()}");
-
-            return ['success' => false, 'action' => 'error', 'message' => 'Role synchronization failed.'];
+            // SQL exceptions can contain credential hashes and other sensitive values.
+            Log::warning('AuthCentral credential synchronization failed', ['user_id'=>$user->id, 'exception'=>get_class($e)]);
+            return ['success'=>false, 'action'=>'error', 'message'=>'Credential synchronization failed.'];
         }
     }
 
+    /** Reject stale webhooks and unbound or inactive identities. */
+    public function acceptCurrentRemotePassword(int $externalId, string $email, string $password): bool
+    {
+        if (! $this->isAvailable()) {
+            return false;
+        }
+        try {
+            $identity = app(\App\Services\Authorization\AuthCentralIdentity::class);
+            return DB::transaction(function () use ($identity, $externalId, $email, $password) {
+                $local = User::query()->where('authcentral_user_id', $identity->identifier($externalId))
+                    ->where('authcentral_issuer', $identity->issuer())->lockForUpdate()->first();
+                if (! $local || ! $identity->emailMatches($local->email, $email)) {
+                    return false;
+                }
+                $remote = DB::connection('authcentral');
+                return $remote->transaction(function () use ($remote, $local, $externalId, $password, $identity) {
+                    $account = $remote->table('users')->where('id', $externalId)->lockForUpdate()->first();
+                    if (! $account || $account->status !== 'active' || ! $identity->emailMatches($local->email, $account->email)
+                        || ! is_string($account->password) || ! Hash::check($password, $account->password)) {
+                        return false;
+                    }
+                    if (! Hash::check($password, $local->password)) {
+                        $local->password = Hash::make($password);
+                        return $local->save();
+                    }
+                    return true;
+                });
+            });
+        } catch (\Throwable $e) {
+            Log::warning('AuthCentral inbound credential synchronization failed.', ['exception'=>get_class($e)]);
+            return false;
+        }
+    }
+
+    public function syncStudent(Student $student, string $plainPassword): array
+    {
+        $student = $student->fresh();
+        $user = $student?->user_id ? User::find($student->user_id) : null;
+        if (! $user || ! is_string($student->email) || strcasecmp(trim($student->email), trim($user->email)) !== 0) {
+            return ['success'=>false, 'action'=>'review_required', 'message'=>'Student is not explicitly linked to a matching College account.'];
+        }
+        return $this->syncCollegeUser($user, $plainPassword);
+    }
+
     /**
-     * Bulk sync students who exist in College but are missing in AuthCentral.
-     * Generates a temporary secure password or uses their student ID as initial credentials.
+     * Retained as a fail-closed compatibility boundary. AuthCentral's
+     * model_has_roles table is global, not an institution/application registry.
+     */
+    public function syncRoleAssignments(User $user): array
+    {
+        return ['success'=>false, 'action'=>'disabled', 'message'=>'College360 roles are local; AuthCentral global assignments are not synchronized.'];
+    }
+
+    /**
+     * Read-only legacy email inventory. A match is not proof of identity.
      */
     public function syncMissingStudents(
         ?int $limit = null,
         bool $dryRun = false,
         ?callable $progressCallback = null
     ): array {
+        if (! $dryRun) {
+            return ['success'=>false, 'message'=>'Bulk remote provisioning is disabled pending verified identity reconciliation.', 'total_checked'=>0, 'missing_count'=>0, 'synced_count'=>0];
+        }
         if (! $this->isAvailable()) {
             return [
                 'success' => false,
@@ -325,24 +185,6 @@ class AuthCentralSyncBridgeService
             $email = strtolower(trim($student->email));
             if (! isset($authCentralEmails[$email])) {
                 $missingCount++;
-
-                if (! $dryRun) {
-                    // Generate initial temporary password: Pass#<student_last_4_id_or_random>
-                    $cleanId = preg_replace('/[^0-9]/', '', (string) $student->student_id);
-                    $pin = strlen($cleanId) >= 4 ? substr($cleanId, -4) : (string) rand(1000, 9999);
-                    $initialPassword = "Pass#{$pin}";
-
-                    $res = $this->syncStudent($student, $initialPassword);
-                    if ($res['success']) {
-                        $syncedCount++;
-                        // Also make sure College user has force_password_change enabled
-                        if ($student->user_id) {
-                            User::where('id', $student->user_id)->update(['force_password_change' => true]);
-                        }
-                    } else {
-                        $failedCount++;
-                    }
-                }
             }
 
             if ($progressCallback) {

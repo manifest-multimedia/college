@@ -63,7 +63,14 @@ class AppServiceProvider extends ServiceProvider
             || $user->checkPermissionTo('email.manage mailboxes'));
 
         // Register Role and Permission observers for AuthCentral sync
-        Role::observe(RoleObserver::class);
-        Permission::observe(PermissionObserver::class);
+        // The existing AuthCentral registry is informational, never an access authority.
+        // Keep publication off until its receiver's application-specific isolation is approved.
+        $namespace = config('authentication.authcentral.identity_namespace');
+        if (config('authentication.method') === 'authcentral' && config('authentication.authcentral.registry_enabled')
+            && is_string($namespace) && preg_match('/^[a-z0-9][a-z0-9._-]{0,39}$/D', $namespace)
+            && config('authentication.authcentral.registry_app_identifier') === 'college-'.$namespace) {
+            Role::observe(RoleObserver::class);
+            Permission::observe(PermissionObserver::class);
+        }
     }
 }

@@ -51,34 +51,16 @@ class PasswordResetManagementService
         $forceChange = $options['require_change'] ?? true;
         $channel = $options['channel'] ?? 'both'; // 'both', 'email', 'sms', 'none'
 
-        // 1. Ensure user account exists
-        $user = null;
-        if ($student->user_id) {
-            $user = User::find($student->user_id);
+        // Never attach or reset an existing account based only on a matching email.
+        $student = $student->fresh();
+        $user = $student->user_id ? User::find($student->user_id) : null;
+        if (! $user && ! $student->user_id && $student->email && ! User::where('email', $student->email)->exists()) {
+            $user = $student->createUser();
         }
-
-        if (! $user && ! empty($student->email)) {
-            $user = User::where('email', $student->email)->first();
-        }
-
-        if (! $user) {
-            // Provision user account for student using existing createUser business logic
-            $createdUser = $student->createUser();
-            $user = $createdUser ?? User::where('email', $student->email)->first();
-        }
-
-        if (! $user) {
-            return [
-                'success' => false,
-                'message' => "Student {$student->name} does not have a valid email to provision an account.",
-                'student_id' => $student->id,
-            ];
-        }
-
-        // Link student user_id if missing
-        if ($student->user_id !== $user->id) {
-            $student->user_id = $user->id;
-            $student->save();
+        if (! $user || ! is_string($student->email) || strcasecmp(trim($student->email), trim($user->email)) !== 0
+            || $user->roles()->where('name','<>','Student')->exists()
+            || Student::where('user_id',$user->id)->whereKeyNot($student->id)->exists()) {
+            return ['success'=>false, 'message'=>'Student account linkage requires institutional review before resetting credentials.', 'student_id'=>$student->id];
         }
 
         // Credential resets must preserve the existing account's authorization.

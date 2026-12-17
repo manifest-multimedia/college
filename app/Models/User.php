@@ -142,7 +142,7 @@ class User extends Authenticatable
     {
         // AuthCentral users typically have a role field set and random passwords
         // This is a heuristic - you might want to add a more definitive field if needed
-        return ! empty($this->role);
+        return $this->authcentral_user_id !== null && $this->authcentral_issuer !== null;
     }
 
     /**

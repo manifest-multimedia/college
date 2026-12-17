@@ -17,6 +17,7 @@ class AuthorizationIntegrityTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['authentication.authcentral.identity_namespace'=>'authorization-isolated-test', 'authentication.authcentral.api_url'=>'https://authcentral.example.test/api/v1/college/sso-identity']);
         // Fail closed: these tests create and modify accounts; never use a live DB.
         if (! app()->environment('testing')
             || DB::getDefaultConnection() !== 'mysql'
@@ -34,18 +35,21 @@ class AuthorizationIntegrityTest extends TestCase
             $user = User::factory()->create(['email'=>'synthetic-role-integrity@example.test']);
             app(UserAccess::class)->update($user, [$role->id], [$permission->id], 2);
             $auth = app(AuthenticationService::class);
-            $auth->createOrUpdateAuthCentralUser(['name'=>'Synthetic','email'=>$user->email], ['System']);
+            app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id, 1100);
+            $identity = ['id'=>1100, 'name'=>'Synthetic', 'email'=>$user->email, 'status'=>'active'];
+            $auth->createOrUpdateAuthCentralUser($identity, ['System']);
             $this->assertTrue($user->fresh()->hasRole($role));
             $this->assertTrue($user->fresh()->hasDirectPermission($permission));
             try { app(UserAccess::class)->update($user, [], [999999999], 2); $this->fail('Invalid permission accepted'); } catch (\DomainException) {}
             $this->assertTrue($user->fresh()->hasRole($role));
             app(UserAccess::class)->update($user, [], [], 2);
-            $auth->createOrUpdateAuthCentralUser(['name'=>'Synthetic','email'=>$user->email], ['System']);
+            $auth->createOrUpdateAuthCentralUser($identity, ['System']);
             $this->assertTrue($user->fresh()->roles->isEmpty());
             $this->assertTrue($user->fresh()->permissions->isEmpty());
-            $new = $auth->createOrUpdateAuthCentralUser(['name'=>'New synthetic','email'=>'synthetic-new-role@example.test'], ['System']);
-            $this->assertTrue($new->fresh()->hasRole('Staff'));
-            $this->assertFalse($new->fresh()->hasRole('System'));
+            try {
+                $auth->createOrUpdateAuthCentralUser(['id'=>1200,'name'=>'New synthetic','email'=>'synthetic-new-role@example.test','status'=>'active'], ['System']);
+                $this->fail('Unprovisioned identity was automatically granted College access.');
+            } catch (\DomainException) { $this->assertDatabaseMissing('users',['email'=>'synthetic-new-role@example.test']); }
             $this->assertSame(2, DB::table('authorization_change_logs')->where('user_id',$user->id)->count());
         } finally { DB::rollBack(); }
     }
@@ -150,39 +154,47 @@ class AuthorizationIntegrityTest extends TestCase
             $this->get(route('settings.authorization-audit', ['type'=>'role','actor'=>$admin->id]))->assertOk()->assertSee('No recorded changes match these filters.');
         } finally { DB::rollBack(); }
     }
-    public function test_authcentral_database_projection_preserves_local_authority(): void
+    public function test_authcentral_global_roles_never_change_and_credential_sync_requires_binding(): void
     {
         config(['authentication.method'=>'authcentral', 'database.connections.authcentral'=>['driver'=>'sqlite','database'=>':memory:','prefix'=>'']]);
         DB::purge('authcentral');
         $remote = DB::connection('authcentral');
-        $remote->statement('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, name TEXT, password TEXT, status TEXT, student_id TEXT, phone TEXT, updated_at TEXT)');
+        $remote->statement('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, name TEXT, password TEXT, status TEXT, updated_at TEXT)');
         $remote->statement('CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, guard_name TEXT)');
         $remote->statement('CREATE TABLE model_has_roles (role_id INTEGER, model_type TEXT, model_id INTEGER)');
-        DB::beginTransaction();
+        $user = User::factory()->create(['email'=>'synthetic-bound-sync@example.test','password'=>\Illuminate\Support\Facades\Hash::make('Synthetic-password')]);
+        $role = Role::firstOrCreate(['name'=>'Staff','guard_name'=>'web']);
+        $permission = Permission::firstOrCreate(['name'=>'Synthetic remote permission','guard_name'=>'web']);
         try {
-            $user = User::factory()->create();
-            $role = Role::firstOrCreate(['name'=>'Synthetic remote mapping','guard_name'=>'web']);
-            $permission = Permission::firstOrCreate(['name'=>'Synthetic remote permission','guard_name'=>'web']);
             app(UserAccess::class)->update($user, [$role->id], [$permission->id], null);
-            $remote->table('users')->insert(['id'=>1,'email'=>$user->email,'name'=>$user->name,'status'=>'inactive']);
-            $remote->table('roles')->insert(['id'=>1,'name'=>'Staff','guard_name'=>'web']);
+            $remote->table('users')->insert(['id'=>1,'email'=>$user->email,'name'=>$user->name,'status'=>'active','password'=>\Illuminate\Support\Facades\Hash::make('Remote-original')]);
+            $remote->table('roles')->insert(['id'=>1,'name'=>'Unrelated app role','guard_name'=>'web']);
             $remote->table('model_has_roles')->insert(['role_id'=>1,'model_type'=>User::class,'model_id'=>1]);
             $bridge = new \App\Services\AuthCentralSyncBridgeService;
-            $this->assertFalse($bridge->syncCollegeUser($user, 'Synthetic-password')['success']);
-            $this->assertSame([1], $remote->table('model_has_roles')->pluck('role_id')->all());
-            $this->assertSame('inactive', $remote->table('users')->value('status'));
+            $this->assertSame('review_required',$bridge->syncCollegeUser($user, 'Synthetic-password')['action']);
+            $this->assertTrue(\Illuminate\Support\Facades\Hash::check('Remote-original', $remote->table('users')->value('password')));
+            app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id,1);
+            $this->assertSame('stale',$bridge->syncCollegeUser($user, 'Older-password')['action']);
+            DB::beginTransaction();
+            $this->assertSame('skipped',$bridge->syncCollegeUser($user, 'Synthetic-password')['action']);
+            DB::rollBack();
+            $this->assertTrue($bridge->syncCollegeUser($user, 'Synthetic-password')['success']);
             $this->assertTrue(\Illuminate\Support\Facades\Hash::check('Synthetic-password', $remote->table('users')->value('password')));
-            $this->assertTrue($user->fresh()->hasRole($role));
-            $this->assertTrue($user->fresh()->hasDirectPermission($permission));
-            $remote->table('roles')->insert(['id'=>2,'name'=>$role->name,'guard_name'=>'web']);
-            $this->assertTrue($bridge->syncRoleAssignments($user)['success']);
-            $this->assertSame([2], $remote->table('model_has_roles')->pluck('role_id')->all());
-            app(UserAccess::class)->update($user, [], [], null);
-            $this->assertTrue($bridge->syncCollegeUser($user, 'Another-synthetic-password')['success']);
-            $this->assertSame(0, $remote->table('model_has_roles')->count());
+            $this->assertSame('disabled',$bridge->syncRoleAssignments($user)['action']);
+            app(UserAccess::class)->update($user, [], [$permission->id], null);
+            $this->assertTrue($bridge->syncCollegeUser($user, 'Synthetic-password')['success']);
+            $this->assertSame([1], $remote->table('model_has_roles')->pluck('role_id')->all());
             $this->assertTrue($user->fresh()->roles->isEmpty());
-            $this->assertTrue($user->fresh()->permissions->isEmpty());
-        } finally { DB::rollBack(); DB::purge('authcentral'); }
+            $this->assertTrue($user->fresh()->hasDirectPermission($permission));
+            $remote->table('users')->where('id',1)->update(['status'=>'inactive']);
+            $this->assertSame('review_required',$bridge->syncCollegeUser($user, 'Synthetic-password')['action']);
+        } finally {
+            DB::table('authorization_change_logs')->where('user_id',$user->id)->delete();
+            DB::table('authcentral_identity_binding_logs')->where('user_id',$user->id)->delete();
+            $user->delete();
+            $permission->delete();
+            DB::purge('authcentral');
+        }
     }
     public function test_role_reconciliation_is_read_only_and_system_restricted(): void
     {
@@ -333,6 +345,10 @@ class AuthorizationIntegrityTest extends TestCase
             $service->bindVerified($first->id, 987654321);
             $service->bindVerified($first->id, 987654321);
             $this->assertSame($first->id, $service->resolve(987654321)->id);
+            $this->assertSame(1, DB::table('authcentral_identity_binding_logs')->where('user_id',$first->id)->count());
+            config(['authentication.authcentral.identity_namespace'=>'other-college']);
+            $this->assertNull($service->resolve(987654321));
+            config(['authentication.authcentral.identity_namespace'=>'authorization-isolated-test']);
             $this->assertTrue($first->fresh()->hasRole($role));
             $this->assertSame($password, $first->fresh()->password);
             foreach ([[$first->id,987654322],[$second->id,987654321],[$second->id,0]] as [$local,$external]) {
@@ -465,16 +481,123 @@ class AuthorizationIntegrityTest extends TestCase
         } finally { DB::rollBack(); }
     }
 
+    public function test_sso_rejects_email_only_conflicting_inactive_and_replayed_callbacks(): void
+    {
+        DB::beginTransaction();
+        try {
+            $user = User::factory()->create();
+            $original = $user->password;
+            $role = Role::firstOrCreate(['name'=>'System','guard_name'=>'web']);
+            $user->assignRole($role);
+            $service = app(\App\Services\Authorization\AuthCentralIdentity::class);
+            $base = ['id'=>5500,'email'=>$user->email,'status'=>'active','name'=>'Synthetic','password'=>'Remote-injected-password'];
+            $mock = new \GuzzleHttp\Handler\MockHandler(array_map(fn ($identity)=>new \GuzzleHttp\Psr7\Response(200, [], json_encode(['user'=>$identity])), [
+                $base, array_merge($base,['id'=>5501]), array_merge($base,['status'=>'inactive']), $base,
+            ]));
+            $this->app->instance(\GuzzleHttp\Client::class,new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create($mock)]));
+            $state = str_repeat('c',64);
+            $callback = route('auth.callback',['token'=>'synthetic-token','state'=>$state]);
+            $this->get($callback)->assertRedirect(route('login'));
+            $this->assertGuest();
+            $this->assertCount(4,$mock);
+            $intent = ['authcentral_sso_state'=>['value'=>$state,'expires'=>now()->addMinutes(5)->timestamp]];
+            $this->withSession($intent)->get($callback)->assertRedirect(route('login'));
+            $this->assertGuest();
+            $this->assertNull($user->fresh()->authcentral_user_id);
+            $service->bindVerified($user->id,5500);
+            $this->withSession($intent)->get($callback)->assertRedirect(route('login'));
+            $this->assertGuest();
+            $this->withSession($intent)->get($callback)->assertRedirect(route('login'));
+            $this->assertGuest();
+            $this->withSession($intent)->get($callback)->assertRedirect(route('dashboard'));
+            $this->assertAuthenticatedAs($user);
+            $this->assertSame($original,$user->fresh()->password);
+            $this->assertTrue($user->fresh()->hasRole($role));
+            $this->get($callback)->assertRedirect(route('login'));
+            $this->assertCount(0,$mock);
+        } finally { DB::rollBack(); }
+    }
+
+    public function test_student_dual_proof_linking_is_explicit_and_keeps_existing_access(): void
+    {
+        DB::beginTransaction();
+        try {
+            config(['authentication.authcentral.login_url'=>'https://authcentral.example.test/login']);
+            $user = User::factory()->create(['email'=>'synthetic-self-link@example.test','password'=>\Illuminate\Support\Facades\Hash::make('Local-secret')]);
+            $role = Role::firstOrCreate(['name'=>'Student','guard_name'=>'web']);
+            $user->assignRole($role);
+            \App\Models\Student::withoutEvents(fn()=>\App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Link','email'=>$user->email,'user_id'=>$user->id,'student_id'=>'SYNTH/LINK/001','status'=>'active']));
+            $this->actingAs($user)->post(route('authcentral.link.start'),['password'=>'wrong'])->assertSessionHasErrors('password');
+            $this->assertNull($user->fresh()->authcentral_user_id);
+            $response = $this->post(route('authcentral.link.start'),['password'=>'Local-secret'])->assertRedirect();
+            parse_str(parse_url($response->headers->get('Location'),PHP_URL_QUERY),$params);
+            $this->assertSame(64,strlen($params['state']));
+            $mock = new \GuzzleHttp\Handler\MockHandler([
+                new \GuzzleHttp\Psr7\Response(200, [], json_encode(['user'=>['id'=>5502,'email'=>$user->email,'status'=>'active','email_verified_at'=>now()->toIso8601String()]])),
+            ]);
+            $this->app->instance(\GuzzleHttp\Client::class,new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create($mock)]));
+            $this->get(route('auth.callback',['token'=>'synthetic-token','state'=>$params['state']]))->assertRedirect(route('dashboard'));
+            $this->assertSame(5502,(int)$user->fresh()->authcentral_user_id);
+            $this->assertTrue($user->fresh()->hasRole($role));
+            $this->assertDatabaseHas('authcentral_identity_binding_logs',['user_id'=>$user->id,'method'=>'student-dual-proof']);
+        } finally { DB::rollBack(); }
+    }
+
+    public function test_password_webhook_requires_correct_provider_binding_and_current_remote_password(): void
+    {
+        config(['authentication.method'=>'authcentral','authentication.password_sync.enabled'=>true,'authentication.password_sync.api_key'=>str_repeat('k',64),
+            'database.connections.authcentral'=>['driver'=>'sqlite','database'=>':memory:','prefix'=>'']]);
+        DB::purge('authcentral');
+        $remote = DB::connection('authcentral');
+        $remote->statement('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password TEXT, status TEXT)');
+        DB::beginTransaction();
+        try {
+            $user = User::factory()->create();
+            $old = $user->password;
+            $remote->table('users')->insert(['id'=>5503,'email'=>$user->email,'password'=>\Illuminate\Support\Facades\Hash::make('Remote-current-password'),'status'=>'active']);
+            $payload = ['email'=>$user->email,'password'=>'Remote-current-password','api_key'=>str_repeat('k',64),'authcentral_user_id'=>5503,'authcentral_issuer'=>'authorization-isolated-test','event'=>'password_changed'];
+            $url = '/api/auth-sync/password';
+            $this->postJson($url,array_diff_key($payload,['authcentral_user_id'=>true]))->assertUnprocessable();
+            $this->postJson($url,$payload)->assertNotFound();
+            $this->assertSame($old,$user->fresh()->password);
+            app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id,5503);
+            $this->postJson($url,array_merge($payload,['authcentral_issuer'=>'another-institution']))->assertForbidden();
+            $this->postJson($url,array_merge($payload,['password'=>'Old-remote-password']))->assertNotFound();
+            $this->assertSame($old,$user->fresh()->password);
+            $this->postJson($url,$payload)->assertOk();
+            $this->assertTrue(\Illuminate\Support\Facades\Hash::check('Remote-current-password',$user->fresh()->password));
+            $this->assertTrue($user->fresh()->roles->isEmpty());
+            config(['authentication.method'=>'regular']);
+            $this->postJson($url,$payload)->assertForbidden();
+        } finally { DB::rollBack(); DB::purge('authcentral'); }
+    }
+
+    public function test_student_password_reset_rejects_existing_email_without_verified_link(): void
+    {
+        DB::beginTransaction();
+        try {
+            $user = User::factory()->create();
+            $password = $user->password;
+            $student = \App\Models\Student::withoutEvents(fn()=>\App\Models\Student::create(['first_name'=>'Synthetic','last_name'=>'Mismatch','email'=>$user->email,'student_id'=>'SYNTH/MISMATCH/001','status'=>'active']));
+            $result = app(\App\Services\PasswordResetManagementService::class)->resetStudent($student,['custom_password'=>'Unauthorized-reset','channel'=>'none']);
+            $this->assertFalse($result['success']);
+            $this->assertNull($student->fresh()->user_id);
+            $this->assertSame($password,$user->fresh()->password);
+        } finally { DB::rollBack(); }
+    }
+
     public function test_http_sso_callback_preserves_revocation_and_rejects_external_redirect(): void
     {
         DB::beginTransaction();
         try {
             $user = User::factory()->create();
+            app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id, 12345);
             $mock = new \GuzzleHttp\Handler\MockHandler([
-                new \GuzzleHttp\Psr7\Response(200, [], json_encode(['response'=>['user'=>['email'=>$user->email,'name'=>$user->name],'roles'=>['System']]])),
+                new \GuzzleHttp\Psr7\Response(200, [], json_encode(['response'=>['user'=>['id'=>12345,'email'=>$user->email,'name'=>$user->name,'status'=>'active'],'roles'=>['System']]])),
             ]);
             $this->app->instance(\GuzzleHttp\Client::class, new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create($mock)]));
-            $this->get(route('auth.callback',['token'=>'synthetic-token','redirect_uri'=>'https://external.example']))->assertRedirect(route('dashboard'));
+            $state = str_repeat('a',64);
+            $this->withSession(['authcentral_sso_state'=>['value'=>$state,'expires'=>now()->addMinutes(5)->timestamp]])->get(route('auth.callback',['token'=>'synthetic-token','state'=>$state,'redirect_uri'=>'https://external.example']))->assertRedirect(route('dashboard'));
             $this->assertAuthenticatedAs($user);
             $this->assertTrue($user->fresh()->roles->isEmpty());
         } finally { DB::rollBack(); }

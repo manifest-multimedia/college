@@ -229,9 +229,9 @@ class UserManagement extends Component
                 app(\App\Services\Authorization\UserAccess::class)->update($user, $this->selectedRoles, $this->selectedPermissions ?? [], auth()->id());
                 return $user;
             });
-            // Remote projection must not interrupt the local authorization transaction.
+            // Credential sync is independent of local authorization and occurs after commit.
             $bridge = app(AuthCentralSyncBridgeService::class);
-            $result = $this->password ? $bridge->syncCollegeUser($user, $this->password) : $bridge->syncRoleAssignments($user);
+            $result = $this->password ? $bridge->syncCollegeUser($user, $this->password) : ['success'=>true];
             if (! ($result['success'] ?? false) && config('authentication.method') === 'authcentral') {
                 session()->flash('error', 'Local access saved; AuthCentral synchronization failed.');
             } else {

@@ -427,11 +427,9 @@ class StudentImporter implements ToCollection, WithBatchInserts, WithChunkReadin
                 );
             }
 
-            // Reusing an account must not restore previously revoked access.
-
+            // A matching email does not independently prove account ownership.
             if ((int) $student->user_id !== (int) $user->id) {
-                $student->update(['user_id' => $user->id]);
-                $this->importStats['accounts_linked']++;
+                throw new \RuntimeException('Existing account requires verified student linkage before import provisioning.');
             }
 
             return;
