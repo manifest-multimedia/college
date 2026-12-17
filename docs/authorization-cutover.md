@@ -170,3 +170,15 @@ Isolated MySQL acceptance: 40 tests / 271 assertions passed, including separate-
 
 ### Browser authorization acceptance (2026-12-17)
 Chromium against disposable MySQL and loopback HTTPS: 40 distinct checks passed (18 route boundaries, 3 role editor, 2 user editor, 3 escalation prevention, 14 specialist role boundaries). Finance Manager retains finance payments; IT Manager retains offices and exam devices; both are denied authorization administration. Temporary browser harnesses were used; exam browser acceptance remains outstanding.
+
+### Examination browser acceptance (2026-12-17)
+The isolated examination regression suite passed 50 tests / 485 assertions.
+Chromium with external requests blocked passed actual synthetic student login,
+answer selection, reload recovery, confirmation and submission redirect to
+the examination login. Disposable MySQL verified one response, score 1 and
+a completed session. The external Bootstrap dependency blocked confirmation
+until the examination layout was switched to locally vendored Bootstrap
+5.3.6 CSS and JS (MIT license included). Other optional external assets
+remain. Temporary browser harnesses were used; this does not certify SEB,
+offline synchronization, auto-submission or all examination configurations.
+No production changes were made.
