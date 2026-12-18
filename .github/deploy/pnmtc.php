@@ -19,7 +19,9 @@ task('pnmtc:queue', function () {
     run('cd {{deploy_path}}/current && {{bin/php}} artisan queue:restart');
 });
 task('pnmtc:permissions', function () {
-    run('find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc ! -type l -exec chgrp www-data {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc -type d -exec chmod g+rws {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -user pnmtc -type f -exec chmod g+rw {} +');
+    // Private application storage is managed by PHP-FPM, not the deployment user.
+    // Prune before traversal; retain failures for all other runtime paths.
+    run('find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -path {{deploy_path}}/shared/storage/app/private -prune -o -user pnmtc ! -type l -exec chgrp www-data {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -path {{deploy_path}}/shared/storage/app/private -prune -o -user pnmtc -type d -exec chmod g+rws {} + && find {{release_path}}/bootstrap/cache {{deploy_path}}/shared/storage -path {{deploy_path}}/shared/storage/app/private -prune -o -user pnmtc -type f -exec chmod g+rw {} +');
 });
 after('deploy:writable', 'pnmtc:permissions');
 after('deploy:vendors', 'pnmtc:assets');
