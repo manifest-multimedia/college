@@ -1,22 +1,6 @@
 name: Deploy Demo to Production
 
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - '.github/deploy/authcentral.php'
-      - '.github/deploy/pnmtc.php'
-      - '.github/workflows/deploy-authcentral-pnmtc.yml'
-      - '.github/workflows/deploy-pnmtc.yml'
-      - '.github/workflows/diagnose-canteen-auth.yml'
-      - '.github/workflows/diagnose-pnmtc-results-sms.yml'
-      - '.github/workflows/repair-pnmtc-results-sms-storage.yml'
-      - '.github/workflows/setup-needle.yml'
-      - '.github/workflows/start-pnmtc-queue.yml'
-      - '.github/workflows/deploy-mhtia.yml'
-      - '.github/workflows/deploy-dnsa.yml'
-      - '.github/workflows/deploy-demo.yml'
   workflow_dispatch:
 
 concurrency:
@@ -25,13 +9,14 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/master'
     name: Deploy college.manifestghana.com
     runs-on: ubuntu-latest
     environment: demo-production
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -42,9 +27,9 @@ jobs:
           tools: composer:v2
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install Composer dependencies
@@ -52,7 +37,7 @@ jobs:
 
       - name: Build frontend assets
         run: |
-          npm ci
+          npm ci --include=dev
           npm run build
 
       - name: Setup SSH key
