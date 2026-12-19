@@ -28,6 +28,11 @@ class CreateSuperAdmin extends Command
      */
     public function handle()
     {
+        if (! app()->environment(['local', 'testing'])) {
+            $this->error('Demo account provisioning is disabled outside local/testing environments.');
+            return self::FAILURE;
+        }
+
         // Create or find the Super Admin role
         $role = Role::firstOrCreate(['name' => 'Super Admin']);
 

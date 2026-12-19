@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Spatie\Permission\Models\Permission;
 
-class PermissionObserver
+class PermissionObserver implements \Illuminate\Contracts\Events\ShouldHandleEventsAfterCommit
 {
     /**
      * Handle the Permission "created" event.
@@ -47,14 +47,14 @@ class PermissionObserver
                 return;
             }
 
-            $response = Http::timeout(30)
+            $response = Http::connectTimeout(3)->timeout(5)->withoutRedirecting()
                 ->withHeaders([
                     'X-API-Key' => $apiKey,
                     'Content-Type' => 'application/json',
                 ])
                 ->post($webhookUrl, [
                     'event_type' => $eventType,
-                    'app_identifier' => 'cis',
+                    'app_identifier' => config('authentication.authcentral.registry_app_identifier'),
                     'timestamp' => now()->toIso8601String(),
                     'data' => [
                         'id' => $permission->id,

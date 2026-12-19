@@ -59,57 +59,8 @@ function pnmtcCacheConfiguration(string $directory): void
 if (defined('PNMTC_AUTH_ENV_TEST')) {
     return;
 }
-umask(0077);
-$college = '/var/www/college.pnmtc.edu.gh/current';
-$auth = '/var/www/auth.pnmtc.edu.gh/current';
-$paths = ['college' => realpath($college.'/.env'), 'auth' => realpath($auth.'/.env')];
-$old = [];
-foreach ($paths as $name => $path) {
-    if (! $path || ! is_writable($path) || fileowner($path) !== posix_geteuid()) {
-        throw new RuntimeException('Private application environment is not writable by its owner.');
-    }
-    $old[$name] = file_get_contents($path);
-    $dir = dirname($path).'/canteen-env-backups';
-    if (! is_dir($dir)) {
-        mkdir($dir, 0700, true);
-    }
-    $backup = $dir.'/.env-before-config-'.gmdate('Ymd-His').'-'.bin2hex(random_bytes(3));
-    if (! copy($path, $backup)) {
-        throw new RuntimeException('Cannot back up private environment.');
-    }chmod($backup, 0600);
-}
-$key = bin2hex(random_bytes(32));
-try {
-    pnmtcAtomicEnvironmentWrite($paths['auth'], pnmtcEnvironmentValues($old['auth'], [
-        'COLLEGE_SERVICE_KEY' => $key, 'SSO_ALLOWED_CALLBACKS' => 'https://college.pnmtc.edu.gh/auth/callback', 'COLLEGE_CALLBACK_URL' => 'https://college.pnmtc.edu.gh/auth/callback',
-    ]));
-    pnmtcAtomicEnvironmentWrite($paths['college'], pnmtcEnvironmentValues($old['college'], [
-        'AUTH_METHOD' => 'authcentral', 'AUTHCENTRAL_LOGIN_URL' => 'https://auth.pnmtc.edu.gh/login', 'AUTHCENTRAL_API_URL' => 'https://auth.pnmtc.edu.gh/api/user',
-        'AUTHCENTRAL_CREDENTIAL_VERIFY_URL' => 'https://auth.pnmtc.edu.gh/api/v1/college/verify-credentials', 'AUTHCENTRAL_SERVICE_KEY' => $key, 'AUTHCENTRAL_CA_FILE' => '',
-    ]));
-    pnmtcCacheConfiguration($auth);
-    pnmtcCacheConfiguration($college);
-    chdir($college);
-    require $college.'/vendor/autoload.php';
-    $app = require $college.'/bootstrap/app.php';
-    $app->make(Kernel::class)->bootstrap();
-    $response = Http::acceptJson()->timeout(15)->withOptions(['allow_redirects' => false])->withHeaders(['X-College-Service-Key' => $key])
-        ->post(config('authentication.authcentral.credential_verify_url'), ['username' => 'canteen-release-check-'.bin2hex(random_bytes(4)).'@example.invalid', 'password' => bin2hex(random_bytes(24))]);
-    if ($response->status() !== 401) {
-        throw new RuntimeException('AuthCentral verification readiness failed with HTTP '.$response->status());
-    }
-    if (config('authentication.method') !== 'authcentral') {
-        throw new RuntimeException('College did not load the AuthCentral configuration.');
-    }
-    echo "PNMTC College now uses AuthCentral. Matching private service keys configured. AuthCentral rejected a nonexistent test identity with the expected HTTP 401.\n";
-} catch (Throwable $error) {
-    foreach ($paths as $name => $path) {
-        pnmtcAtomicEnvironmentWrite($path, $old[$name]);
-    }
-    pnmtcCacheConfiguration($auth);
-    pnmtcCacheConfiguration($college);
-    fwrite(STDERR, "AuthCentral connection setup failed; prior private configuration restored. ".$error->getMessage().PHP_EOL);
-    exit(1);
-} finally {
-    unset($key,$old);
-}
+// Deliberately stop before resolving production paths, reading secrets, writing
+// environment files, rotating service credentials or running configuration commands.
+// A separately reviewed cutover must use the verified identity endpoint and current domains.
+fwrite(STDERR, "Legacy AuthCentral configuration is on hold pending reviewed paired cutover.\n");
+exit(1);

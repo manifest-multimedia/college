@@ -104,55 +104,11 @@ class SyncMissingStudentsToAuthCentral extends Command
         }
 
         if ($dryRun) {
-            $this->info("Dry run complete. {$missingCount} students would be synced to AuthCentral.");
+            $this->info("Dry run complete. {$missingCount} students require verification before AuthCentral provisioning.");
             return self::SUCCESS;
         }
 
-        if (! $this->confirm("Do you want to provision these {$missingCount} missing students into AuthCentral now?", true)) {
-            $this->warn('Operation cancelled by user.');
-            return self::SUCCESS;
-        }
-
-        $this->line("Provisioning {$missingCount} students into AuthCentral with default temporary credentials...");
-        $bar = $this->output->createProgressBar($missingCount);
-        $bar->start();
-
-        $synced = 0;
-        $failed = 0;
-
-        foreach ($missingStudents as $student) {
-            // Generate readable initial credential: Pass#<last_4_id_digits_or_random>
-            $cleanId = preg_replace('/[^0-9]/', '', (string) $student->student_id);
-            $pin = strlen($cleanId) >= 4 ? substr($cleanId, -4) : (string) rand(1000, 9999);
-            $initialPassword = "Pass#{$pin}";
-
-            $result = $bridge->syncStudent($student, $initialPassword);
-
-            if ($result['success']) {
-                $synced++;
-                // Ensure local college user has force_password_change set so they create their own password on first login
-                if ($student->user_id) {
-                    User::where('id', $student->user_id)->update(['force_password_change' => true]);
-                }
-            } else {
-                $failed++;
-            }
-
-            $bar->advance();
-        }
-
-        $bar->finish();
-        $this->newLine(2);
-
-        $this->info("Synchronization Complete!");
-        $this->table(
-            ['Result', 'Count'],
-            [
-                ['Successfully Provisioned into AuthCentral', $synced],
-                ['Failed', $failed],
-            ]
-        );
-
-        return $failed > 0 ? self::FAILURE : self::SUCCESS;
+        $this->error('Bulk provisioning is disabled until each identity is verified. Use --dry-run for inspection only.');
+        return self::FAILURE;
     }
 }

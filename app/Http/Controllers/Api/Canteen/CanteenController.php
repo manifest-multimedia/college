@@ -7,6 +7,8 @@ use App\Http\Middleware\EnsureCanteenAccess;
 use App\Models\CanteenDevice;
 use App\Models\CanteenVerification;
 use App\Models\Student;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use App\Services\Canteen\CanteenClearanceService;
 use App\Services\Canteen\CanteenCredentialAuthenticator;
 use Illuminate\Http\JsonResponse;
@@ -45,17 +47,21 @@ class CanteenController extends Controller
             return response()->json(['message' => 'The username or password is incorrect.'], 401);
         }
 
-        // Student portal accounts must not obtain canteen API tokens.
-        if (! EnsureCanteenAccess::eligible($user)) {
-            return response()->json(['message' => 'Canteen access is limited to staff accounts.'], 403);
-        }
-
-        if (filled($data['device_id'] ?? null)) {
-            $this->touchDevice($data['device_id'], $data['device_name'] ?? null, $data['platform'] ?? null, $user->id);
-        }
-
         $expiresAt = now()->addHours(12);
-        $token = $user->createToken('canteen-app', ['canteen:access'], $expiresAt)->plainTextToken;
+        $token = DB::transaction(function () use ($user, $data, $expiresAt) {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+            if (! EnsureCanteenAccess::eligible($locked)) {
+                return null;
+            }
+            if (filled($data['device_id'] ?? null)) {
+                $this->touchDevice($data['device_id'], $data['device_name'] ?? null, $data['platform'] ?? null, $locked->id);
+            }
+            return $locked->createToken('canteen-app', ['canteen:access'], $expiresAt)->plainTextToken;
+        }, 3);
+
+        if ($token === null) {
+            return response()->json(['message' => 'Explicit canteen access permission is required.'], 403);
+        }
 
         return response()->json([
             'token' => $token,

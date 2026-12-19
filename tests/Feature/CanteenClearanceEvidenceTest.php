@@ -182,7 +182,7 @@ class CanteenClearanceEvidenceTest extends TestCase
     public function test_api_and_roster_preserve_source_and_null_payment_and_log_evidence(): void
     {
         $entry = $this->qualification(true);
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
         $this->postJson('/api/v1/canteen/verify', ['index_number' => $this->student->student_id, 'verification_method' => 'manual', 'device_id' => 'test'])
             ->assertOk()->assertJsonPath('decision', 'approved')->assertJsonPath('payment_percentage', null)
@@ -196,7 +196,7 @@ class CanteenClearanceEvidenceTest extends TestCase
     {
         $this->qualification(true);
         $this->bill(200, 0);
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
         $this->postJson('/api/v1/canteen/verifications/sync', ['verifications' => [[
             'client_request_id' => (string) Str::uuid(), 'index_number' => $this->student->student_id,

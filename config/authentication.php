@@ -28,7 +28,14 @@ return [
 
     'authcentral' => [
         'login_url' => env('AUTHCENTRAL_LOGIN_URL', 'https://auth.example.edu/login'),
-        'api_url' => env('AUTHCENTRAL_API_URL', 'https://auth.example.edu/api/user'),
+        'api_url' => env('AUTHCENTRAL_API_URL', 'https://auth.example.edu/api/v1/college/sso-identity'),
+        // Stable institutional provider identifier; must not change when a hostname changes.
+        'identity_namespace' => env('AUTHCENTRAL_IDENTITY_NAMESPACE'),
+        // Keep general SSO disabled during the verified identity linking/review pilot.
+        'sso_signin_enabled' => env('AUTHCENTRAL_SSO_SIGNIN_ENABLED', false),
+        'identity_review_enabled' => env('AUTHCENTRAL_IDENTITY_REVIEW_ENABLED', false),
+        'registry_enabled' => env('AUTHCENTRAL_REGISTRY_ENABLED', false),
+        'registry_app_identifier' => env('AUTHCENTRAL_REGISTRY_APP_IDENTIFIER'),
         'credential_verify_url' => env('AUTHCENTRAL_CREDENTIAL_VERIFY_URL'),
         'service_key' => env('AUTHCENTRAL_SERVICE_KEY'),
         'ca_file' => env('AUTHCENTRAL_CA_FILE'),

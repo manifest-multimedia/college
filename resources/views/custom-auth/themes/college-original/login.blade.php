@@ -514,7 +514,7 @@
             </div>
 
             {{-- AuthCentral SSO Login Option --}}
-            @if(config('branding.theme_settings.show_auth_central_button', true) && ($authService->isAuthCentral() || config('branding.features.show_sso', true)))
+            @if($authService->ssoSignInEnabled() && config('branding.theme_settings.show_auth_central_button', true))
                 <div class="sso-section">
                     <a href="{{ $authService->getAuthCentralLoginUrl() ?? '#' }}" class="sso-btn">
                         <div class="sso-icon">
@@ -524,14 +524,14 @@
                     </a>
                 </div>
 
-                @if(config('branding.theme_settings.show_regular_login', true))
+                @if($authService->showLocalLogin())
                     <div class="divider">
                         <span>Or with email</span>
                     </div>
                 @endif
             @endif
 
-            @if(config('branding.theme_settings.show_regular_login', true))
+            @if($authService->showLocalLogin())
                 <form method="POST" action="{{ route('regular.login') }}">
                 @csrf
 

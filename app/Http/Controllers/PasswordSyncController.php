@@ -66,8 +66,18 @@ class PasswordSyncController extends Controller
     public function syncPassword(Request $request): JsonResponse
     {
         try {
+            // Do not permit credential webhooks for institutions using local auth.
+            if (config('authentication.method') !== 'authcentral' || ! config('authentication.password_sync.enabled')) {
+                return response()->json(['success'=>false, 'message'=>'Synchronization disabled.'], 403);
+            }
+            $storedEnabled = DB::table('settings')->where('key','password_sync_enabled')->value('value');
+            if ($storedEnabled !== null && filter_var($storedEnabled, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) !== true) {
+                return response()->json(['success'=>false, 'message'=>'Synchronization disabled.'], 403);
+            }
             // Validate the request
             $validated = $request->validate([
+                'authcentral_user_id' => 'required|integer|min:1',
+                'authcentral_issuer' => 'required|string|max:100',
                 'email' => 'required|email',
                 'password' => 'required|string|min:6',
                 'event' => 'in:password_changed,user_registered,password_reset',
@@ -89,11 +99,16 @@ class PasswordSyncController extends Controller
                 ], 401);
             }
 
+            if ($validated['authcentral_issuer'] !== app(\App\Services\Authorization\AuthCentralIdentity::class)->issuer()) {
+                return response()->json(['success'=>false,'message'=>'Identity provider mismatch.'],403);
+            }
+
             // Update last used timestamp
             $this->updateApiKeyLastUsed();
 
             // Sync the password using AuthenticationService
             $success = $this->authService->syncAuthCentralUserPassword(
+                (int) $validated['authcentral_user_id'],
                 $validated['email'],
                 $validated['password']
             );
@@ -135,7 +150,7 @@ class PasswordSyncController extends Controller
         } catch (\Exception $e) {
             Log::error('Password sync API error', [
                 'email' => $request->get('email'),
-                'error' => $e->getMessage(),
+                'exception' => get_class($e),
                 'ip' => $request->ip(),
             ]);
 

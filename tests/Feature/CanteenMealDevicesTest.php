@@ -39,7 +39,7 @@ class CanteenMealDevicesTest extends TestCase
         $this->travelTo(CarbonImmutable::parse('2026-11-03 07:05:00', 'UTC'));
         config(['branding.student_id.institution_prefix' => 'PNMTC/DA']);
         $this->key = str_repeat('a', 64);
-        $this->staff = User::factory()->create();
+        $this->staff = User::factory()->create()->givePermissionTo('canteen.access');
         $this->token = $this->staff->createToken('test', ['canteen:access'], now()->addHours(12))->plainTextToken;
         app(CanteenPolicy::class)->setPeriod('2026-2027', 1);
         app(CanteenMealPolicy::class)->save(['enabled' => true, 'timezone' => 'Africa/Accra', 'offline_policy' => 'assigned_device', 'windows' => [
@@ -103,7 +103,7 @@ class CanteenMealDevicesTest extends TestCase
     public function test_a_later_shift_can_sync_the_same_device_without_reassigning_the_meal(): void
     {
         $event = $this->event($this->snapshot());
-        $second = User::factory()->create();
+        $second = User::factory()->create()->givePermissionTo('canteen.access');
         $this->token = $second->createToken('new-shift', ['canteen:access'], now()->addHours(12))->plainTextToken;
         app('auth')->forgetGuards();
         $this->travelTo(CarbonImmutable::parse('2026-11-03T07:15:00Z'));
