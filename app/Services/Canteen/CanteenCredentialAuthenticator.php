@@ -52,7 +52,12 @@ class CanteenCredentialAuthenticator
         }
 
         // No automatic staff provisioning, remote role import, or password synchronization.
-        return User::where('email', $identity['email'])->first();
+        try {
+            $binding = app(\App\Services\Authorization\AuthCentralIdentity::class);
+            return $binding->resolveVerified($binding->identifier($identity['id'] ?? null), $identity['email']);
+        } catch (\DomainException) {
+            return null;
+        }
     }
 
     private function unavailable(): never

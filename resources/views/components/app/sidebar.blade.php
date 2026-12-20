@@ -1305,7 +1305,7 @@ data-kt-drawer-toggle="#kt_aside_toggle">
             <!--begin:Menu item-->
             @php
                 $settingsRoutes = [
-                    'settings.general', 'settings.users', 'settings.roles', 
+                    'settings.general', 'settings.users', 'settings.roles', 'settings.authorization-audit', 'settings.role-reconciliation', 'settings.institutional-reconciliation',
                     'settings.permissions', 'settings.backup', 'settings.departments',
                     'settings.user-departments', 'admin.branding.index', 'settings.api',
                     'settings.assessment-settings', 'settings.sms-provider', 'admin.payment-providers', 'students.id-regeneration'
@@ -1358,6 +1358,28 @@ data-kt-drawer-toggle="#kt_aside_toggle">
                     </div>
                     <!--end:Menu item-->
                     <!--begin:Menu item-->
+                    @hasrole('System')
+                    <div class="menu-item">
+                        <a class="menu-link {{ request()->routeIs('settings.institutional-reconciliation') ? 'active' : '' }}" href="{{ route('settings.institutional-reconciliation') }}">
+                            <span class="menu-bullet"><span class="bullet bullet-dot"></span></span>
+                            <span class="menu-title">Institutional Reconciliation</span>
+                        </a>
+                    </div>
+                    <div class="menu-item">
+                        <a class="menu-link {{ request()->routeIs('settings.role-reconciliation') ? 'active' : '' }}" href="{{ route('settings.role-reconciliation') }}">
+                            <span class="menu-bullet"><span class="bullet bullet-dot"></span></span>
+                            <span class="menu-title">Role Reconciliation</span>
+                        </a>
+                    </div>
+                    @endhasrole
+                    @hasanyrole('System|Super Admin')
+                    <div class="menu-item">
+                        <a class="menu-link {{ request()->routeIs('settings.authorization-audit') ? 'active' : '' }}" href="{{ route('settings.authorization-audit') }}">
+                            <span class="menu-bullet"><span class="bullet bullet-dot"></span></span>
+                            <span class="menu-title">Authorization Audit</span>
+                        </a>
+                    </div>
+                    @endhasanyrole
                     <div class="menu-item">
                         <a class="menu-link {{ request()->routeIs('settings.permissions') ? 'active' : '' }}" href="{{ route('settings.permissions') }}">
                             <span class="menu-bullet">

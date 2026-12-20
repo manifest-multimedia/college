@@ -19,6 +19,23 @@ Route::get('/mcq', function () {
 
 Route::post('/upload-file', [FileUploadController::class, 'upload'])->name('file.upload');
 
+Route::get('/settings/authorization-audit', \App\Http\Controllers\AuthorizationAuditController::class)
+    ->middleware(['auth:sanctum', 'role:System|Super Admin'])->name('settings.authorization-audit');
+
+Route::middleware(['auth:sanctum','role:System'])->group(function () {
+    Route::get('/settings/institutional-reconciliation', [\App\Http\Controllers\InstitutionalReconciliationController::class,'index'])->name('settings.institutional-reconciliation');
+    Route::get('/settings/institutional-reconciliation/reviews/{review}/preview', [\App\Http\Controllers\InstitutionalReconciliationController::class,'preview'])->whereNumber('review')->name('settings.institutional-reconciliation.preview');
+    Route::post('/settings/institutional-reconciliation/reviews/{review}/decide', [\App\Http\Controllers\InstitutionalReconciliationController::class,'decide'])->middleware('throttle:5,1')->whereNumber('review')->name('settings.institutional-reconciliation.decide');
+});
+
+Route::get('/settings/role-reconciliation', \App\Http\Controllers\RoleReconciliationController::class)
+    ->middleware(['auth:sanctum', 'role:System'])->name('settings.role-reconciliation');
+
+Route::post('/settings/role-reconciliation/{user}/recover', [\App\Http\Controllers\RoleReconciliationController::class, 'recover'])->middleware(['auth:sanctum','role:System'])->name('settings.role-reconciliation.recover');
+
+Route::post('/settings/role-reconciliation/preview', [\App\Http\Controllers\RoleReconciliationController::class, 'preview'])->middleware(['auth:sanctum','role:System'])->name('settings.role-reconciliation.preview');
+Route::post('/settings/role-reconciliation/approve', [\App\Http\Controllers\RoleReconciliationController::class, 'approve'])->middleware(['auth:sanctum','role:System'])->name('settings.role-reconciliation.approve');
+
 // Lecturer-safe academic answer review; does not expose Exam Audit or device logs.
 Route::middleware(['auth:sanctum', 'role:System|Super Admin|Administrator|Academic Officer|Lecturer'])->group(function () {
     Route::get('/exams/answer-review', [\App\Http\Controllers\Exams\StudentAnswerReviewController::class, 'index'])->name('exams.answer-review.index');
@@ -78,7 +95,12 @@ Route::middleware(['auth:sanctum', 'role:System|Academic Officer|Administrator|L
 });
 
 // Authentication Routes
+Route::get('/authcentral/start', [AuthController::class, 'start'])->name('authcentral.start');
 Route::get('/auth/callback', [AuthController::class, 'handleCallback'])->name('auth.callback');
+Route::middleware(['auth', 'throttle:5,1'])->group(function () {
+    Route::get('/authcentral/link', [\App\Http\Controllers\AuthCentralLinkController::class, 'show'])->name('authcentral.link');
+    Route::post('/authcentral/link', [\App\Http\Controllers\AuthCentralLinkController::class, 'start'])->name('authcentral.link.start');
+});
 
 // Regular Authentication Routes (only available when AUTH_METHOD=regular)
 Route::middleware('guest')->group(function () {

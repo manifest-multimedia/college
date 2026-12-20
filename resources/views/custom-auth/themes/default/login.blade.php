@@ -19,7 +19,7 @@
 
     <div class="px-4 mx-auto mw-sm">
         {{-- AuthCentral SSO Login Option --}}
-        @if(config('branding.theme_settings.show_auth_central_button', true))
+        @if($authService->ssoSignInEnabled() && config('branding.theme_settings.show_auth_central_button', true))
             <div class="mb-4">
                 <a href="{{ $authService->getAuthCentralLoginUrl() }}"
                     class="btn btn-lg btn-primary fs-11 w-100 text-primary-light d-flex align-items-center justify-content-center"
@@ -30,7 +30,7 @@
                 <p class="text-center text-muted fs-13 mt-2 mb-0">Single Sign-On (SSO) - Quick & Secure</p>
             </div>
 
-            @if(config('branding.theme_settings.show_regular_login', true))
+            @if($authService->showLocalLogin())
                 {{-- Divider --}}
                 <div class="text-center my-4">
                     <span class="text-muted fs-13 px-3" style="background: white; position: relative; z-index: 1;">
@@ -41,7 +41,7 @@
             @endif
         @endif
 
-        @if(config('branding.theme_settings.show_regular_login', true))
+        @if($authService->showLocalLogin())
             {{-- Email/Password Login Form --}}
             <form method="POST" action="{{ route('regular.login') }}">
             @csrf

@@ -51,11 +51,11 @@
         @if(session('status'))<div class="alert alert-success" role="status"><i class="bi bi-check-circle-fill" aria-hidden="true"></i><span>{{ session('status') }}</span></div>@endif
         @if($errors->any())<div class="alert alert-danger" role="alert" aria-live="assertive"><i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i><ul>@foreach($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>@endif
         <header><h1 class="auth-heading">Welcome back</h1><p class="auth-intro">Sign in to continue to College360.</p></header>
-        @if(config('branding.theme_settings.show_auth_central_button',true) && $authService->getAuthCentralLoginUrl())
+        @if($authService->ssoSignInEnabled() && config('branding.theme_settings.show_auth_central_button',true))
         <div><a href="{{ $authService->getAuthCentralLoginUrl() }}" class="auth-action sso-btn" data-sso-login><span class="button-spinner" aria-hidden="true"></span><i class="bi bi-box-arrow-in-right button-icon" aria-hidden="true"></i><span>Continue with AuthCentral SSO</span></a><p class="sso-caption">Single Sign-On <span aria-hidden="true">·</span> Quick &amp; Secure</p></div>
-        @if(config('branding.theme_settings.show_regular_login',true))<div class="divider" aria-hidden="true">or continue with email</div>@endif
+        @if($authService->showLocalLogin())<div class="divider" aria-hidden="true">or continue with email</div>@endif
         @endif
-        @if(config('branding.theme_settings.show_regular_login',true))
+        @if($authService->showLocalLogin())
         <form method="POST" action="{{ route('regular.login') }}" data-login-form>@csrf
             <div class="form-group"><label for="email" class="form-label">Email address</label><div class="field-wrap"><i class="bi bi-envelope field-icon" aria-hidden="true"></i><input type="email" class="form-control @error('email') is-invalid @enderror" id="email" name="email" value="{{ old('email') }}" required autofocus autocomplete="username" placeholder="name@institution.edu" @error('email') aria-describedby="email-error" @enderror></div>@error('email')<div class="invalid-feedback" id="email-error">{{ $message }}</div>@enderror</div>
             <div class="form-group"><label for="password" class="form-label">Password</label><div class="field-wrap password-field"><i class="bi bi-lock field-icon" aria-hidden="true"></i><input type="password" class="form-control @error('password') is-invalid @enderror" id="password" name="password" required autocomplete="current-password" placeholder="Enter your password" @error('password') aria-describedby="password-error" @enderror><button type="button" class="password-toggle" data-password-toggle aria-controls="password" aria-label="Show password" title="Show password"><i class="bi bi-eye" aria-hidden="true"></i></button></div>@error('password')<div class="invalid-feedback" id="password-error">{{ $message }}</div>@enderror</div>

@@ -3,53 +3,27 @@
 namespace App\Console\Commands;
 
 use App\Models\User;
-use App\Services\AuthCentralSyncBridgeService;
 use Illuminate\Console\Command;
 
 class SyncCollegeRolesToAuthCentral extends Command
 {
     protected $signature = 'authcentral:sync-college-roles {--dry-run : Report the College360 role sets without changing AuthCentral}';
+    protected $description = 'Inspect local role sets; AuthCentral global role writes are disabled';
 
-    protected $description = 'Mirror College360 user roles to AuthCentral without importing any AuthCentral roles';
-
-    public function handle(AuthCentralSyncBridgeService $bridge): int
+    public function handle(): int
     {
-        if (! $bridge->isAvailable()) {
-            $this->error('AuthCentral is not configured or reachable. No roles were changed.');
-
+        if (! $this->option('dry-run')) {
+            $this->error('Global AuthCentral role assignment writes are disabled. Use --dry-run for local inspection.');
             return self::FAILURE;
         }
-
-        $dryRun = (bool) $this->option('dry-run');
         $processed = 0;
-        $synced = 0;
-        $skipped = 0;
-
-        User::query()->with('roles')->orderBy('id')->chunkById(100, function ($users) use ($bridge, $dryRun, &$processed, &$synced, &$skipped): void {
+        User::query()->with('roles')->orderBy('id')->chunkById(100, function ($users) use (&$processed): void {
             foreach ($users as $user) {
                 $processed++;
-
-                if ($dryRun) {
-                    $this->line("{$user->id}: ".($user->getRoleNames()->implode(', ') ?: '[no College360 roles]'));
-                    continue;
-                }
-
-                $result = $bridge->syncRoleAssignments($user);
-                if ($result['success'] ?? false) {
-                    $synced++;
-                } else {
-                    $skipped++;
-                    $this->warn("{$user->id}: ".($result['message'] ?? 'not synchronized'));
-                }
+                $this->line("{$user->id}: ".($user->getRoleNames()->implode(', ') ?: '[no College360 roles]'));
             }
         });
-
-        if ($dryRun) {
-            $this->info("Dry run complete. {$processed} College360 user role sets inspected; AuthCentral was not changed.");
-        } else {
-            $this->info("Role synchronization complete. Processed: {$processed}; mirrored: {$synced}; skipped: {$skipped}.");
-        }
-
+        $this->info("Dry run complete. {$processed} College360 user role sets inspected; AuthCentral was not changed.");
         return self::SUCCESS;
     }
 }

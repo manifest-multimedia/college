@@ -9,6 +9,7 @@ use App\Services\PasswordResetManagementService;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Livewire\Component;
+use Livewire\Attributes\Locked;
 use Livewire\WithPagination;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -55,6 +56,7 @@ class UserManagement extends Component
     public $resetSummary = null;
 
     // Form properties for add/edit user
+    #[Locked]
     public $userId = null;
 
     public $name;
@@ -73,6 +75,7 @@ class UserManagement extends Component
 
     public $isOpen = false;
 
+    #[Locked]
     public $editMode = false;
 
     protected $listeners = [
@@ -87,7 +90,7 @@ class UserManagement extends Component
             'name' => 'required|string|max:255',
             'email' => 'required|email|max:255',
             'phone' => 'nullable|string|max:20',
-            'selectedRoles' => 'required|array|min:1',
+            'selectedRoles' => 'present|array',
             'selectedPermissions' => 'nullable|array',
         ];
 
@@ -131,6 +134,7 @@ class UserManagement extends Component
 
     public function openModal($mode = 'add')
     {
+        $this->accessSnapshot = null;
         $this->resetValidation();
         $this->reset(['name', 'email', 'phone', 'password', 'passwordConfirmation', 'selectedRoles', 'selectedPermissions']);
 
@@ -141,9 +145,18 @@ class UserManagement extends Component
 
     public function closeModal()
     {
+        $this->accessSnapshot = null;
         $this->isOpen = false;
         $this->reset(['userId', 'name', 'email', 'phone', 'password', 'passwordConfirmation', 'selectedRoles', 'selectedPermissions', 'editMode']);
 
+    }
+
+    #[Locked]
+    public ?string $accessSnapshot = null;
+
+    private function accessFingerprint(User $user): string
+    {
+        return hash('sha256', json_encode([$user->id, $user->name, $user->email, $user->phone, $user->password, $user->roles->pluck('id')->sort()->values()->all(), $user->permissions->pluck('id')->sort()->values()->all()], JSON_THROW_ON_ERROR));
     }
 
     public function editUser($id)
@@ -154,6 +167,7 @@ class UserManagement extends Component
 
             // Set user form data
             $this->userId = $user->id;
+            $this->accessSnapshot = $this->accessFingerprint($user);
             $this->name = $user->name;
             $this->email = $user->email;
             $this->phone = $user->phone ?? '';
@@ -195,93 +209,38 @@ class UserManagement extends Component
 
     public function saveUser()
     {
+        abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
         $this->validate();
 
         try {
-            if (! auth()->user()->hasRole('System')) {
-                $systemRole = Role::where('name', 'System')->first();
-                if ($systemRole) {
-                    $this->selectedRoles = array_values(array_diff($this->selectedRoles, [$systemRole->id]));
-                    if ($this->editMode) {
-                        $existingUser = User::find($this->userId);
-                        if ($existingUser && $existingUser->hasRole('System')) {
-                            $this->selectedRoles[] = $systemRole->id;
-                        }
-                    }
+            $user = \Illuminate\Support\Facades\DB::transaction(function () {
+                $user = $this->editMode ? User::query()->lockForUpdate()->findOrFail($this->userId) : new User;
+                if ($this->editMode && $this->accessSnapshot !== $this->accessFingerprint($user)) {
+                    throw new \App\Services\Authorization\StaleAccessEdit;
                 }
-            }
-
-            if ($this->editMode) {
-                $user = User::findOrFail($this->userId);
-
+                app(\App\Services\Authorization\AdminBoundary::class)->assertUser(auth()->user(), $user, $this->selectedRoles, $this->selectedPermissions ?? []);
                 $user->name = $this->name;
                 $user->email = $this->email;
                 $user->phone = $this->phone;
-
                 if ($this->password) {
                     $user->password = Hash::make($this->password);
                 }
-
                 $user->save();
-
-                // Use the Role class to ensure we're assigning by ID correctly
-                $roles = Role::whereIn('id', $this->selectedRoles)->get();
-                $user->syncRoles($roles);
-
-                // College360 owns authorization. Mirror the current role set
-                // outward to AuthCentral; never import roles from it. When an
-                // administrator also changes a password, synchronize that
-                // credential in the same outbound operation.
-                $authCentral = app(AuthCentralSyncBridgeService::class);
-                if ($this->password) {
-                    $authCentral->syncCollegeUser($user, $this->password);
-                } else {
-                    $authCentral->syncRoleAssignments($user);
-                }
-
-                // Sync direct permissions - only get valid permission objects
-                $permissions = Permission::whereIn('id', $this->selectedPermissions)->get();
-                $user->syncPermissions($permissions);
-
-                // Log successful update using proper Laravel 12 logging
-                \Illuminate\Support\Facades\Log::info('User updated successfully', [
-                    'user_id' => $user->id,
-                    'name' => $user->name,
-                ]);
-
-                session()->flash('success', 'User updated successfully.');
+                app(\App\Services\Authorization\UserAccess::class)->update($user, $this->selectedRoles, $this->selectedPermissions ?? [], auth()->id());
+                return $user;
+            });
+            // Credential sync is independent of local authorization and occurs after commit.
+            $bridge = app(AuthCentralSyncBridgeService::class);
+            $result = $this->password ? $bridge->syncCollegeUser($user, $this->password) : ['success'=>true];
+            if (! ($result['success'] ?? false) && config('authentication.method') === 'authcentral') {
+                session()->flash('error', 'Local access saved; AuthCentral synchronization failed.');
             } else {
-                $user = User::create([
-                    'name' => $this->name,
-                    'email' => $this->email,
-                    'phone' => $this->phone,
-                    'password' => Hash::make($this->password),
-                ]);
-
-                // Use the Role class to ensure we're assigning by ID correctly
-                $roles = Role::whereIn('id', $this->selectedRoles)->get();
-                $user->syncRoles($roles);
-
-                // Provision the new account and its College360-owned role set
-                // in AuthCentral when the integration is available.
-                app(AuthCentralSyncBridgeService::class)->syncCollegeUser($user, $this->password);
-
-                // Sync direct permissions - only get valid permission objects
-                if (! empty($this->selectedPermissions)) {
-                    $permissions = Permission::whereIn('id', $this->selectedPermissions)->get();
-                    $user->syncPermissions($permissions);
-                }
-
-                // Log successful creation using proper Laravel 12 logging
-                \Illuminate\Support\Facades\Log::info('User created successfully', [
-                    'user_id' => $user->id,
-                    'name' => $user->name,
-                ]);
-
-                session()->flash('success', 'User added successfully.');
+                session()->flash('success', 'User saved successfully.');
             }
 
             $this->closeModal();
+        } catch (\App\Services\Authorization\StaleAccessEdit $e) {
+            session()->flash('error', 'Access changed since you opened this editor. Close and reopen it before saving.');
         } catch (\Exception $e) {
             \Illuminate\Support\Facades\Log::error('Error saving user: '.$e->getMessage(), [
                 'user_id' => $this->userId ?? 'new',
@@ -299,17 +258,17 @@ class UserManagement extends Component
 
     public function deleteUser()
     {
+        abort_unless(auth()->user()?->hasAnyRole(['System', 'Super Admin', 'Administrator']), 403);
         try {
-            $user = User::findOrFail($this->userId);
-
-            // Check if attempting to delete self
-            if ($user->id === auth()->id()) {
-                session()->flash('error', 'You cannot delete your own account.');
-
-                return;
-            }
-
-            $user->delete();
+            \Illuminate\Support\Facades\DB::transaction(function () {
+                $user = User::query()->lockForUpdate()->findOrFail($this->userId);
+                if ($user->id === auth()->id() || ($user->hasRole('System') && ! auth()->user()->hasRole('System'))) {
+                    throw new \DomainException('Protected account.');
+                }
+                app(\App\Services\Authorization\AdminBoundary::class)->assertUser(auth()->user(), $user);
+                app(\App\Services\Authorization\UserAccess::class)->update($user, [], [], auth()->id(), 'Account deletion');
+                $user->delete();
+            });
             session()->flash('success', 'User deleted successfully.');
         } catch (\Exception $e) {
             Log::error('Error deleting user: '.$e->getMessage());

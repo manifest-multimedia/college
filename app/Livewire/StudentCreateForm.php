@@ -14,7 +14,6 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Livewire\Component;
 use Livewire\WithFileUploads;
-use Spatie\Permission\Models\Role;
 
 class StudentCreateForm extends Component
 {
@@ -202,13 +201,7 @@ class StudentCreateForm extends Component
                     'password' => Hash::make($initialPassword),
                 ]);
 
-                // Assign student role if it exists
-                if ($user && class_exists('\Spatie\Permission\Models\Role')) {
-                    $studentRole = Role::where('name', 'Student')->first();
-                    if ($studentRole) {
-                        $user->assignRole($studentRole);
-                    }
-                }
+                app(\App\Services\Authorization\UserAccess::class)->provisionNewStudent($user);
 
                 // Link user to student
                 $student->user_id = $user->id;

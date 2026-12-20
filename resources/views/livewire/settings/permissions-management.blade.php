@@ -40,12 +40,17 @@
             </div>
         </div>
         
+        @role('System')
         <div>
             <button type="button" class="btn btn-primary" wire:click="openModal()">
                 <i class="fas fa-plus"></i> New Permission
             </button>
         </div>
+        @endrole
     </div>
+    @unlessrole('System')
+        <p class="text-muted small">Permission definitions are read-only. System users manage shared definitions; delegated administrators can manage authorized role and user assignments.</p>
+    @endunlessrole
 
     <div class="card">
         <div class="card-header">
@@ -77,13 +82,15 @@
                                 <td>{{ $permission->description ?? 'N/A' }}</td>
                                 <td>{{ $permission->guard_name }}</td>
                                 <td class="text-center">
-                                    <span class="badge bg-primary">{{ $permission->roles->count() }}</span>
+                                    <span class="badge bg-primary">{{ $permission->roles_count }}</span>
+                                    <div class="small text-muted">{{ $permission->users_count }} direct</div>
                                 </td>
                                 <td class="text-end">
                                     <button type="button" class="btn btn-icon btn-sm btn-light-primary me-1" 
                                         wire:click="viewPermission({{ $permission->id }})" title="View">
                                         <i class="fas fa-eye"></i>
                                     </button>
+                                    @role('System')
                                     <button type="button" class="btn btn-icon btn-sm btn-light-success me-1" 
                                         wire:click="editPermission({{ $permission->id }})" title="Edit">
                                         <i class="fas fa-edit"></i>
@@ -92,6 +99,7 @@
                                         wire:click="confirmDelete({{ $permission->id }})" title="Delete">
                                         <i class="fas fa-trash-alt"></i>
                                     </button>
+                                    @endrole
                                 </td>
                             </tr>
                         @empty

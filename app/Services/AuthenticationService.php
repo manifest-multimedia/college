@@ -6,7 +6,6 @@ use App\Models\User;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Str;
 use Spatie\Permission\Models\Role;
 
 class AuthenticationService
@@ -84,16 +83,33 @@ class AuthenticationService
     }
 
     /**
-     * Get the AuthCentral login URL with callback redirect.
-     * Available regardless of current AUTH_METHOD setting for user flexibility.
+     * General SSO is explicitly enabled only after institutional acceptance.
      */
+    public function ssoSignInEnabled(): bool
+    {
+        return $this->isAuthCentral() && config('authentication.authcentral.sso_signin_enabled') === true;
+    }
+
+    public function showLocalLogin(): bool
+    {
+        return ! $this->ssoSignInEnabled() || config('branding.theme_settings.show_regular_login', true);
+    }
+
+    /** Get the locally initiated AuthCentral sign-in URL. */
     public function getAuthCentralLoginUrl(): string
     {
-        // Use environment variables directly as fallback for cross-mode compatibility
-        $loginUrl = config('authentication.authcentral.login_url') ?? env('AUTHCENTRAL_LOGIN_URL', 'https://auth.pnmtc.edu.gh/login');
-        $callbackUrl = route('auth.callback');
+        return route('authcentral.start');
+    }
 
-        return $loginUrl.'?redirect_url='.urlencode($callbackUrl);
+    public function getAuthCentralProviderUrl(string $state): string
+    {
+        $url = config('authentication.authcentral.login_url');
+        $parts = is_string($url) ? parse_url($url) : false;
+        if (! $parts || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
+            throw new \DomainException('AuthCentral login is not configured securely.');
+        }
+        return $url.'?'.http_build_query(['redirect_url'=>route('auth.callback'), 'state'=>$state]);
     }
 
     /**
@@ -101,7 +117,7 @@ class AuthenticationService
      */
     public function getAuthCentralApiUrl(): string
     {
-        return $this->getAuthCentralConfig()['api_url'] ?? 'https://auth.pnmtc.edu.gh/api/user';
+        return $this->getAuthCentralConfig()['api_url'] ?? 'https://auth.pnmtc.edu.gh/api/v1/college/sso-identity';
     }
 
     /**
@@ -170,60 +186,22 @@ class AuthenticationService
     }
 
     /**
-     * Create or update user from AuthCentral data.
-     *
-     * @param  string|null  $password  Plain text password to sync (optional)
+     * Resolve a provider-authenticated identity; SSO is not account provisioning.
+     * Remote role/password fields are deliberately ignored.
      */
     public function createOrUpdateAuthCentralUser(array $userData, array $roles = [], ?string $password = null): User
     {
-        // Determine password handling strategy
-        if ($password) {
-            // Case 1: Password provided directly (e.g., from webhook or extended API)
-            $hashedPassword = Hash::make($password);
-            Log::info("Password synced from AuthCentral for user: {$userData['email']}");
-        } else {
-            // Case 2: No password provided (standard OAuth flow)
-            $existingUser = User::where('email', $userData['email'])->first();
-
-            if ($existingUser && $existingUser->password) {
-                // Preserve existing password if user already exists
-                $hashedPassword = $existingUser->password;
-                Log::info("Preserving existing password for AuthCentral user: {$userData['email']}");
-            } else {
-                // New user or user without password - create a secure random password
-                // Note: User should use AuthCentral SSO or password reset to set local password
-                $hashedPassword = Hash::make(Str::random(32));
-                Log::info("Generated secure temporary password for AuthCentral user: {$userData['email']} - user should use SSO or password reset for local access");
-            }
+        $identity = app(\App\Services\Authorization\AuthCentralIdentity::class);
+        $id = $identity->identifier($userData['id'] ?? null);
+        $email = $userData['email'] ?? null;
+        if (! is_string($email) || ! filter_var($email, FILTER_VALIDATE_EMAIL) || ($userData['status'] ?? null) !== 'active') {
+            throw new \DomainException('Invalid or inactive AuthCentral identity.');
         }
 
-        // Find or create the user
-        $user = User::updateOrCreate(
-            ['email' => $userData['email']],
-            [
-                'name' => $userData['name'],
-                'password' => $hashedPassword,
-            ]
-        );
-
-        // AuthCentral is deliberately an identity provider only. College360 is
-        // the source of truth for authorization, so roles received in an SSO
-        // payload must never replace roles assigned by College administrators.
-        // A first-time SSO user without a College360 role receives a local
-        // default role; the AuthCentral role payload is intentionally ignored.
-        if (! $user->roles()->exists()) {
-            $defaultRole = $user->student()->exists()
-                ? ($this->getRoleConfig()['student_default'] ?? 'Student')
-                : ($this->getRoleConfig()['staff_default'] ?? 'Staff');
-
-            $this->syncUserRoles($user, [$defaultRole], 'college-default');
+        $user = $identity->resolveVerified($id, $email);
+        if (! $user) {
+            throw new \DomainException('AuthCentral identity requires institutional verification.');
         }
-
-        Log::info("AuthCentral user created/updated: {$user->email}", [
-            'authcentral_roles_ignored' => $roles,
-            'college_roles' => $user->getRoleNames()->values()->all(),
-            'user_id' => $user->id,
-        ]);
 
         return $user;
     }
@@ -324,39 +302,22 @@ class AuthenticationService
      */
     public function syncUserRoles(User $user, array $roles, ?string $authMethod = null): void
     {
-        $authMethod = $authMethod ?? $this->getAuthMethod();
-
-        // Remove existing roles
-        $user->syncRoles([]);
-
-        // Assign new roles
-        $assignedRoles = [];
-        foreach ($roles as $roleName) {
-            $role = Role::where('name', $roleName)->first();
-            if ($role) {
-                $user->assignRole($role);
-                $assignedRoles[] = $roleName;
-                Log::info("User {$user->email} assigned role: {$roleName} (method: {$authMethod})");
-            } else {
-                Log::warning("Role {$roleName} not found in system for user {$user->email} (method: {$authMethod})");
-            }
+        // Provision only newly created accounts; never repair existing access on login.
+        if (! $user->wasRecentlyCreated) {
+            return;
         }
-
-        // If no roles were assigned, assign a default role
-        if (empty($assignedRoles)) {
-            $roleConfig = $this->getRoleConfig();
-            $defaultRole = $authMethod === 'regular'
-                ? ($roleConfig['staff_default'] ?? $this->getRegularConfig()['default_role'] ?? 'Staff')
-                : ($roleConfig['authcentral_fallback'] ?? 'Staff');
-
-            $role = Role::where('name', $defaultRole)->first();
-            if ($role) {
-                $user->assignRole($role);
-                Log::warning("No valid roles found for user {$user->email}. Assigned default role: {$defaultRole} (method: {$authMethod})");
-            } else {
-                Log::error("Default role {$defaultRole} not found in system for user {$user->email} (method: {$authMethod})");
+        \Illuminate\Support\Facades\DB::transaction(function () use ($user, $roles) {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+            if ($locked->roles()->exists()) {
+                return;
             }
-        }
+            $valid = Role::where('guard_name', 'web')->whereIn('name', $roles)->get();
+            if ($valid->count() !== count(array_unique($roles))) {
+                throw new \DomainException('Configured provisioning role is unavailable.');
+            }
+            app(\App\Services\Authorization\UserAccess::class)->update($locked, $valid->modelKeys(), $locked->permissions()->pluck('permissions.id')->all(), null);
+        });
+        $user->unsetRelation('roles');
     }
 
     /**
@@ -364,7 +325,7 @@ class AuthenticationService
      */
     public function attemptRegularLogin(array $credentials): bool
     {
-        if (Auth::attempt($credentials)) {
+        if (Auth::attemptWhen($credentials, fn (User $user) => ! app(\App\Services\Authorization\LocalTwoFactorChallenge::class)->required($user))) {
             $user = Auth::user();
             Log::info("Regular authentication successful: {$user->email}");
 
@@ -400,26 +361,9 @@ class AuthenticationService
      *
      * @param  string  $password  Plain text password
      */
-    public function syncAuthCentralUserPassword(string $email, string $password): bool
+    public function syncAuthCentralUserPassword(int $externalId, string $email, string $password): bool
     {
-        $user = User::where('email', $email)->first();
-
-        if (! $user) {
-            Log::warning("Attempted to sync password for non-existent user: {$email}");
-
-            return false;
-        }
-
-        $user->password = Hash::make($password);
-        $success = $user->save();
-
-        if ($success) {
-            Log::info("Password synced successfully for AuthCentral user: {$email}");
-        } else {
-            Log::error("Failed to sync password for AuthCentral user: {$email}");
-        }
-
-        return $success;
+        return app(AuthCentralSyncBridgeService::class)->acceptCurrentRemotePassword($externalId, $email, $password);
     }
 
     /**

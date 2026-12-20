@@ -50,7 +50,7 @@ class CanteenApiTest extends TestCase
 
     public function test_login_issues_token_for_staff_account(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
 
         $response = $this->postJson('/api/v1/canteen/login', [
             'username' => $user->email,
@@ -70,7 +70,7 @@ class CanteenApiTest extends TestCase
 
     public function test_login_rejects_wrong_password(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
 
         $this->postJson('/api/v1/canteen/login', [
             'username' => $user->email,
@@ -80,7 +80,7 @@ class CanteenApiTest extends TestCase
 
     public function test_login_rejects_student_linked_account(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
 
         Student::create([
             'student_id' => 'PNMTC/DA/RGN/25/26/099',
@@ -108,7 +108,7 @@ class CanteenApiTest extends TestCase
     public function test_verify_approves_student_above_threshold(): void
     {
         $student = $this->studentWithBill(100.0);
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
 
         $response = $this->postJson('/api/v1/canteen/verify', [
@@ -136,7 +136,7 @@ class CanteenApiTest extends TestCase
     public function test_verify_denies_student_below_threshold(): void
     {
         $this->studentWithBill(40.0);
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
 
         $this->postJson('/api/v1/canteen/verify', [
@@ -148,7 +148,7 @@ class CanteenApiTest extends TestCase
 
     public function test_verify_returns_not_found_for_unknown_index(): void
     {
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
 
         $this->postJson('/api/v1/canteen/verify', [
@@ -166,7 +166,7 @@ class CanteenApiTest extends TestCase
 
     public function test_verify_requires_review_without_bill_or_with_inactive_record(): void
     {
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
 
         // Active student, no current-semester bill: fail closed, never approve.
@@ -196,7 +196,7 @@ class CanteenApiTest extends TestCase
     public function test_verify_is_idempotent_on_client_request_id(): void
     {
         $this->studentWithBill(100.0);
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
 
         $payload = [
@@ -217,7 +217,7 @@ class CanteenApiTest extends TestCase
         $this->studentWithBill(100.0, 'active', 'PNMTC/DA/RGN/25/26/001');
         $this->studentWithBill(40.0, 'active', 'PNMTC/DA/RGN/25/26/002');
         $this->studentWithBill(100.0, 'active', 'PNMTC/DA/RGN/25/26/003');
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
 
         $first = $this->getJson('/api/v1/canteen/roster?limit=2')
@@ -251,7 +251,7 @@ class CanteenApiTest extends TestCase
     public function test_sync_stores_offline_verifications_and_reports_mismatches(): void
     {
         $this->studentWithBill(100.0);
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
 
         $requestId = (string) Str::uuid();
@@ -288,7 +288,7 @@ class CanteenApiTest extends TestCase
 
     public function test_sync_rejects_malformed_batches(): void
     {
-        Sanctum::actingAs(User::factory()->create(), ['canteen:access']);
+        Sanctum::actingAs(User::factory()->create()->givePermissionTo('canteen.access'), ['canteen:access']);
         $this->withToken('test-bearer');
 
         $this->postJson('/api/v1/canteen/verifications/sync', [

@@ -17,7 +17,7 @@ class CanteenAuthenticationProviderTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['authentication.method' => 'authcentral', 'authentication.authcentral.credential_verify_url' => $this->endpoint, 'authentication.authcentral.service_key' => str_repeat('k', 64), 'authentication.authcentral.ca_file' => null]);
+        config(['authentication.method' => 'authcentral', 'authentication.authcentral.identity_namespace' => 'canteen-test', 'authentication.authcentral.credential_verify_url' => $this->endpoint, 'authentication.authcentral.service_key' => str_repeat('k', 64), 'authentication.authcentral.ca_file' => null]);
         Http::preventStrayRequests();
     }
 
@@ -28,8 +28,9 @@ class CanteenAuthenticationProviderTest extends TestCase
 
     public function test_authcentral_credentials_work_even_when_local_password_differs(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         $original = $user->password;
+        app(\App\Services\Authorization\AuthCentralIdentity::class)->bindVerified($user->id, 900);
         Http::fake([$this->endpoint => Http::response(['authenticated' => true, 'user' => ['id' => 900, 'email' => $user->email, 'name' => 'Identity Name', 'roles' => ['Super Admin']]])]);
         $this->login($user)->assertOk()->assertJsonPath('user.id', $user->id)->assertJsonPath('access', 'canteen_attendant');
         $this->assertSame($original, $user->fresh()->password);
@@ -39,7 +40,7 @@ class CanteenAuthenticationProviderTest extends TestCase
 
     public function test_central_rejection_never_falls_back_to_a_valid_local_password(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         $this->assertTrue(Hash::check('password', $user->password));
         Http::fake([$this->endpoint => Http::response([], 401)]);
         $this->login($user, 'password')->assertUnauthorized();
@@ -49,7 +50,7 @@ class CanteenAuthenticationProviderTest extends TestCase
     public function test_other_colleges_can_use_regular_auth_without_contacting_authcentral(): void
     {
         config(['authentication.method' => 'regular']);
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         $this->login($user, 'password')->assertOk();
         $this->login($user, 'wrong')->assertUnauthorized();
         Http::assertNothingSent();
@@ -57,7 +58,7 @@ class CanteenAuthenticationProviderTest extends TestCase
 
     public function test_unavailable_provider_is_a_service_error_not_invalid_credentials(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         Http::fake([$this->endpoint => Http::response([], 500)]);
         $this->login($user)->assertStatus(503);
         Http::fake([$this->endpoint => Http::failedConnection()]);
@@ -66,8 +67,8 @@ class CanteenAuthenticationProviderTest extends TestCase
 
     public function test_remote_identity_must_map_to_an_existing_college_account(): void
     {
-        $user = User::factory()->create();
-        Http::fake([$this->endpoint => Http::response(['authenticated' => true, 'user' => ['email' => 'unregistered@example.test']])]);
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
+        Http::fake([$this->endpoint => Http::response(['authenticated' => true, 'user' => ['id'=>900,'email' => $user->email]])]);
         $this->login($user)->assertUnauthorized();
         $this->assertDatabaseCount('users', 1);
         $this->assertDatabaseCount('personal_access_tokens', 0);
@@ -75,7 +76,7 @@ class CanteenAuthenticationProviderTest extends TestCase
 
     public function test_malformed_redirected_and_two_factor_responses_fail_closed(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         Http::fake([$this->endpoint => Http::sequence()
             ->push(['authenticated' => true, 'user' => []], 200)
             ->push([], 302, ['Location' => 'https://attacker.example'])
@@ -87,7 +88,7 @@ class CanteenAuthenticationProviderTest extends TestCase
 
     public function test_insecure_or_missing_provider_configuration_does_not_send_passwords(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->givePermissionTo('canteen.access');
         config(['authentication.authcentral.credential_verify_url' => 'http://authcentral.example/verify']);
         $this->login($user)->assertStatus(503);
         config(['authentication.authcentral.credential_verify_url' => $this->endpoint, 'authentication.authcentral.service_key' => null]);

@@ -18,6 +18,11 @@ class CreateDemoAccounts extends Command
 
     public function handle()
     {
+        if (! app()->environment(['local', 'testing'])) {
+            $this->error('Demo account provisioning is disabled outside local/testing environments.');
+            return self::FAILURE;
+        }
+
         $this->info('Creating demo accounts...');
 
         // Create Super Admin account

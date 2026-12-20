@@ -61,7 +61,8 @@ class ResetUserPassword extends Command
         }
 
         // Use AuthenticationService for consistency and logging
-        $success = $this->authService->syncAuthCentralUserPassword($email, $password);
+        $user->password = \Illuminate\Support\Facades\Hash::make($password);
+        $success = $user->save();
 
         if (! $success) {
             $this->error("Failed to reset password for user: {$email}");
