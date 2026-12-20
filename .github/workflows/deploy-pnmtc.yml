@@ -1,13 +1,10 @@
 name: Deploy PNMTC to Production
 
 on:
-  push:
-    branches:
-      - master
   workflow_dispatch:
     inputs:
       preflight_only:
-        description: Validate deployment connectivity without deploying
+        description: Validate deployment plan without deploying
         type: boolean
         default: true
 
@@ -15,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-pnmtc
+  group: college-production-rollout
   cancel-in-progress: false
 
 jobs:
@@ -54,8 +51,8 @@ jobs:
       - name: Validate deployment recipe
         run: php vendor/bin/dep -f .github/deploy/pnmtc.php deploy pnmtc --plan
       - name: Deploy PNMTC
-        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.preflight_only == false)
+        if: github.ref == 'refs/heads/master' && inputs.preflight_only == false
         run: php vendor/bin/dep -f .github/deploy/pnmtc.php deploy pnmtc --revision="$GITHUB_SHA" --no-interaction
       - name: Verify public endpoint
-        if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.preflight_only == false)
+        if: github.ref == 'refs/heads/master' && inputs.preflight_only == false
         run: curl --fail --silent --show-error --retry 3 https://college.pnmtc.edu.gh/login -o /dev/null
