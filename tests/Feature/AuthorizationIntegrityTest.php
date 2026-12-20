@@ -407,6 +407,36 @@ class AuthorizationIntegrityTest extends TestCase
         } finally { DB::rollBack(); }
     }
 
+    public function test_permission_listing_counts_direct_users_under_providerless_sanctum_guard(): void
+    {
+        DB::beginTransaction();
+        try {
+            $admin = User::factory()->create();
+            $admin->assignRole(Role::firstOrCreate(['name'=>'Administrator','guard_name'=>'web']));
+            $target = User::factory()->create();
+            $permission = Permission::create(['name'=>'syntheticlisting.direct','guard_name'=>'web']);
+            $target->givePermissionTo($permission);
+            $role = Role::create(['name'=>'Synthetic listing role','guard_name'=>'web']);
+            $role->givePermissionTo($permission);
+            Permission::create(['name'=>'syntheticlisting.api','guard_name'=>'api']);
+            for ($i = 0; $i < 11; $i++) {
+                Permission::create(['name'=>'syntheticlisting.item'.$i,'guard_name'=>'web']);
+            }
+            $this->actingAs($admin, 'sanctum');
+            $this->assertNull(config('auth.guards.sanctum.provider'));
+            $this->get(route('settings.permissions'))->assertOk();
+            $component = \Livewire\Livewire::test(\App\Livewire\Settings\PermissionsManagement::class)
+                ->set('search','syntheticlisting.')->assertSee('syntheticlisting.direct');
+            $component->assertViewHas('permissions', function ($page) use ($permission) {
+                $row = $page->getCollection()->firstWhere('id', $permission->id);
+                return $page->total() === 13 && (int) $row?->users_count === 1 && (int) $row?->roles_count === 1;
+            });
+            $component->call('gotoPage',2)->assertViewHas('permissions', fn ($page) => $page->count() === 3);
+            $component->set('categoryFilter','syntheticlisting')->set('search','syntheticlisting.api')
+                ->assertViewHas('permissions', fn ($page) => $page->total() === 1 && (int) $page->first()->users_count === 0);
+        } finally { DB::rollBack(); }
+    }
+
     public function test_permission_definition_create_edit_and_delete_are_audited_and_stale_editors_rejected(): void
     {
         DB::beginTransaction();

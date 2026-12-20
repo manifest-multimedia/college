@@ -4,6 +4,7 @@ namespace App\Livewire\Settings;
 
 use App\Services\Authorization\PermissionDefinition;
 use App\Services\Authorization\StaleAccessEdit;
+use App\Models\User;
 use Illuminate\Support\Facades\Log;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
@@ -328,8 +329,16 @@ class PermissionsManagement extends Component
     {
         abort_unless(auth()->user()?->hasAnyRole(['System','Super Admin','Administrator']),403);
         // Get permissions with optional filtering
+        $permissionTable = (new Permission)->getTable();
+        $pivot = config('permission.table_names.model_has_permissions');
+        $permissionKey = config('permission.column_names.permission_pivot_key') ?: 'permission_id';
         $permissions = Permission::query()
-            ->withCount(['roles','users'])
+            ->withCount('roles')
+            // The active request guard (e.g. Sanctum) may have no user provider.
+            ->addSelect(['users_count' => (new Permission)->getConnection()->table($pivot)
+                ->selectRaw('COUNT(*)')
+                ->whereColumn($pivot.'.'.$permissionKey, $permissionTable.'.id')
+                ->where($pivot.'.model_type', (new User)->getMorphClass())])
             ->when($this->search, function ($query) {
                 // Only search in the name field since description may not exist
                 return $query->where('name', 'like', '%'.$this->search.'%');
