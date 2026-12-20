@@ -1,26 +1,18 @@
 name: Deploy MHTIA to Production
 
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - '.github/deploy/authcentral.php'
-      - '.github/deploy/pnmtc.php'
-      - '.github/workflows/deploy-authcentral-pnmtc.yml'
-      - '.github/workflows/deploy-pnmtc.yml'
-      - '.github/workflows/diagnose-canteen-auth.yml'
-      - '.github/workflows/diagnose-pnmtc-results-sms.yml'
-      - '.github/workflows/repair-pnmtc-results-sms-storage.yml'
-      - '.github/workflows/setup-needle.yml'
-      - '.github/workflows/start-pnmtc-queue.yml'
-      - '.github/workflows/deploy-dnsa.yml'
-      - '.github/workflows/deploy-demo.yml'
-      - '.github/workflows/deploy-mhtia.yml'
   workflow_dispatch:
+    inputs:
+      preflight_only:
+        description: Validate deployment plan without deploying
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 concurrency:
-  group: production-mhtia
+  group: college-production-rollout
   cancel-in-progress: false
 
 jobs:
@@ -56,10 +48,13 @@ jobs:
           DEPLOY_PHP: ${{ secrets.DEPLOY_PHP_COLLEGE }}
         run: python3 -c "import os; open('deploy.php','w').write(os.environ['DEPLOY_PHP'])"
 
+      - name: Validate deployment recipe
+        run: php vendor/bin/dep deploy mhtia --plan
+
       - name: Deploy MHTIA
+        if: github.ref == 'refs/heads/master' && inputs.preflight_only == false
         env:
           GITHUB_TOKEN: ${{ secrets.GH_DEPLOY_TOKEN_COLLEGE }}
         run: |
           sed -i "s|https://github.com/manifest-multimedia/college.git|https://x-access-token:${GITHUB_TOKEN}@github.com/manifest-multimedia/college.git|" deploy.php
-          php vendor/bin/dep deploy:unlock mhtia --no-interaction || true
-          php vendor/bin/dep deploy mhtia --no-interaction -vvv
+          php vendor/bin/dep deploy mhtia --revision="$GITHUB_SHA" --no-interaction
