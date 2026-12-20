@@ -52,6 +52,7 @@ Run only in the intended deployment context with approved read-only provider acc
 ```sh
 php artisan authorization:inventory --include-provider --json
 php artisan authorization:cutover-readiness --json
+php artisan authorization:identity-candidates --json
 ```
 
 The readiness command checks pilot flags, stable namespace, HTTPS provider origin and
@@ -64,6 +65,15 @@ some may be legitimate regular-only accounts. Do not link or restore them merely
 make the count pass. Determine and document the approved roster and exceptions
 separately. Even a successful exit reads `manual_acceptance_required`, not ready-to-deploy.
 The report is point-in-time and cannot replace live acceptance.
+
+The **identity-candidates** command can run before an issuer namespace has been
+approved. It performs read-only queries across the local and explicitly configured
+provider database, returning **counts only**: unique active, email-verified matches,
+ambiguous or otherwise unverified email matches, missing provider emails, and
+existing complete/partial binding fields. It neither extracts account lists nor
+links users, and an email match is *never* proof of ownership. This bounded
+point-in-time analysis is useful for estimating the manual reconciliation workload;
+the institution must still approve the identity roster and verification process.
 
 ## PNMTC legacy workflow hold
 
