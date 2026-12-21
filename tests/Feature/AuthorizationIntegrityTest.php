@@ -180,6 +180,17 @@ class AuthorizationIntegrityTest extends TestCase
             DB::rollBack();
             $this->assertTrue($bridge->syncCollegeUser($user, 'Synthetic-password')['success']);
             $this->assertTrue(\Illuminate\Support\Facades\Hash::check('Synthetic-password', $remote->table('users')->value('password')));
+            // Pilot suspension must also block the direct database bridge, not
+            // only the incoming HTTP webhook.
+            config(['authentication.password_sync.enabled'=>false]);
+            $user->forceFill(['password'=>\Illuminate\Support\Facades\Hash::make('New-local-only')])->save();
+            $this->assertSame('disabled',$bridge->syncCollegeUser($user, 'New-local-only')['action']);
+            $this->assertFalse($bridge->acceptCurrentRemotePassword(1, $user->email, 'Synthetic-password'));
+            $this->assertTrue(\Illuminate\Support\Facades\Hash::check('Synthetic-password', $remote->table('users')->value('password')));
+            $this->assertTrue(\Illuminate\Support\Facades\Hash::check('New-local-only', $user->fresh()->password));
+            $user->forceFill(['password'=>\Illuminate\Support\Facades\Hash::make('Synthetic-password')])->save();
+            config(['authentication.password_sync.enabled'=>true]);
+
             $this->assertSame('disabled',$bridge->syncRoleAssignments($user)['action']);
             app(UserAccess::class)->update($user, [], [$permission->id], null);
             $this->assertTrue($bridge->syncCollegeUser($user, 'Synthetic-password')['success']);
@@ -558,7 +569,7 @@ class AuthorizationIntegrityTest extends TestCase
     {
         DB::beginTransaction();
         try {
-            config(['authentication.authcentral.login_url'=>'https://authcentral.example.test/login']);
+            config(['authentication.method'=>'authcentral','authentication.authcentral.sso_signin_enabled'=>true,'authentication.authcentral.login_url'=>'https://authcentral.example.test/login']);
             $user = User::factory()->create(['email'=>'synthetic-self-link@example.test','password'=>\Illuminate\Support\Facades\Hash::make('Local-secret')]);
             $role = Role::firstOrCreate(['name'=>'Student','guard_name'=>'web']);
             $user->assignRole($role);

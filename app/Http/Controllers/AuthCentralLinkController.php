@@ -14,6 +14,7 @@ final class AuthCentralLinkController extends Controller
 {
     public function show(Request $request)
     {
+        abort_unless(app(AuthCentralIdentityReview::class)->linkAllowed($request->user()), 403);
         return view('custom-auth.authcentral-link');
     }
 
@@ -25,7 +26,7 @@ final class AuthCentralLinkController extends Controller
         try {
             $issuer = $identity->issuer();
             $review = app(AuthCentralIdentityReview::class);
-            $selfLink = $this->eligible($user);
+            $selfLink = $review->selfLinkAllowed($user) && $this->eligible($user);
             if ((!$selfLink && !$review->eligible($user)) || ! Hash::check($data['password'], $user->password)) {
                 throw new \DomainException('Account is not eligible for self-linking.');
             }
@@ -57,6 +58,7 @@ final class AuthCentralLinkController extends Controller
         $intent = $request->session()->pull('authcentral_link_intent');
         $identity = app(AuthCentralIdentity::class);
         if (! is_array($intent) || ! $request->user() || $request->user()->id !== ($intent['user_id'] ?? null)
+            || !app(AuthCentralIdentityReview::class)->linkAllowed($request->user())
             || ($intent['expires'] ?? 0) < now()->timestamp || ($intent['issuer'] ?? null) !== $identity->issuer()
             || ($remote['status'] ?? null) !== 'active' || empty($remote['email_verified_at'])
             || ! is_string($remote['email'] ?? null)) {
@@ -71,7 +73,7 @@ final class AuthCentralLinkController extends Controller
 
         return DB::transaction(function () use ($request, $intent, $remote, $id, $identity) {
             $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
-            if (! $this->eligible($user) || ! $identity->emailMatches($user->email, $remote['email'])
+            if (! app(AuthCentralIdentityReview::class)->selfLinkAllowed($user) || ! $this->eligible($user) || ! $identity->emailMatches($user->email, $remote['email'])
                 || ! hash_equals($intent['password_fingerprint'], hash('sha256', $user->password))) {
                 throw new \DomainException('Local account changed or identity verification failed.');
             }

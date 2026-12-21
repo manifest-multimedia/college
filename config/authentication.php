@@ -34,6 +34,10 @@ return [
         // Keep general SSO disabled during the verified identity linking/review pilot.
         'sso_signin_enabled' => env('AUTHCENTRAL_SSO_SIGNIN_ENABLED', false),
         'identity_review_enabled' => env('AUTHCENTRAL_IDENTITY_REVIEW_ENABLED', false),
+        'identity_link_pilot_user_id' => env('AUTHCENTRAL_IDENTITY_LINK_PILOT_USER_ID'),
+        // Explicitly opt in to local credential recovery during the SSO pilot.
+        'local_password_recovery_enabled' => env('AUTHCENTRAL_LOCAL_PASSWORD_RECOVERY_ENABLED', false),
+        'local_password_recovery_roster' => env('AUTHCENTRAL_LOCAL_PASSWORD_RECOVERY_ROSTER', ''),
         'registry_enabled' => env('AUTHCENTRAL_REGISTRY_ENABLED', false),
         'registry_app_identifier' => env('AUTHCENTRAL_REGISTRY_APP_IDENTIFIER'),
         'credential_verify_url' => env('AUTHCENTRAL_CREDENTIAL_VERIFY_URL'),

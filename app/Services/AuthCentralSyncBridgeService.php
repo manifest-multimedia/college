@@ -40,6 +40,16 @@ class AuthCentralSyncBridgeService
         }
     }
 
+    private function passwordSyncEnabled(): bool
+    {
+        if (config('authentication.method') !== 'authcentral'
+            || config('authentication.password_sync.enabled') !== true) {
+            return false;
+        }
+        $stored = DB::table('settings')->where('key', 'password_sync_enabled')->value('value');
+        return $stored === null || filter_var($stored, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) === true;
+    }
+
     /**
      * Synchronize credentials only for an explicitly bound local account.
      * Existing remote accounts are never selected by email, and this method
@@ -47,6 +57,9 @@ class AuthCentralSyncBridgeService
      */
     public function syncCollegeUser(User $user, string $plainPassword, ?string $roleName = null): array
     {
+        if (! $this->passwordSyncEnabled()) {
+            return ['success'=>false, 'action'=>'disabled', 'message'=>'Password synchronization is disabled.'];
+        }
         if (! $this->isAvailable()) {
             return ['success'=>false, 'action'=>'skipped', 'message'=>'AuthCentral is unavailable.'];
         }
@@ -89,7 +102,7 @@ class AuthCentralSyncBridgeService
     /** Reject stale webhooks and unbound or inactive identities. */
     public function acceptCurrentRemotePassword(int $externalId, string $email, string $password): bool
     {
-        if (! $this->isAvailable()) {
+        if (! $this->passwordSyncEnabled() || ! $this->isAvailable()) {
             return false;
         }
         try {

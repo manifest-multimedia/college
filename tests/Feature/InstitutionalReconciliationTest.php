@@ -137,6 +137,8 @@ final class InstitutionalReconciliationTest extends TestCase
 
     private function submitThroughCallback(User $target, int $external): int
     {
+        config(['authentication.authcentral.sso_signin_enabled'=>false,
+            'authentication.authcentral.identity_link_pilot_user_id'=>(string)$target->id]);
         $response = $this->actingAs($target)->post(route('authcentral.link.start'),['password'=>'Local-review-password'])->assertRedirect();
         parse_str(parse_url($response->headers->get('Location'),PHP_URL_QUERY),$params);
         $this->assertArrayHasKey('state',$params);
@@ -146,6 +148,24 @@ final class InstitutionalReconciliationTest extends TestCase
         $this->app->instance(\GuzzleHttp\Client::class,new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create($mock)]));
         $this->get(route('auth.callback',['token'=>'synthetic-token','state'=>$params['state']]))->assertRedirect(route('dashboard'));
         return (int)DB::table('authcentral_identity_reviews')->where('user_id',$target->id)->orderByDesc('id')->value('id');
+    }
+
+    public function test_link_only_pilot_restricts_proof_to_the_approved_account(): void
+    {
+        $this->provider();
+        $target = $this->user('Student');
+        $this->student($target, $target->email);
+        $other = $this->user('Student');
+        $this->student($other, $other->email);
+        config(['authentication.authcentral.sso_signin_enabled'=>false]);
+        $this->actingAs($other)->get(route('authcentral.link'))->assertForbidden();
+        $this->post(route('authcentral.link.start'), ['password'=>'Local-review-password'])->assertSessionHasErrors('password');
+        config(['authentication.authcentral.identity_link_pilot_user_id'=>(string)$target->id]);
+        $this->post(route('authcentral.link.start'), ['password'=>'Local-review-password'])->assertSessionHasErrors('password');
+        $this->actingAs($target)->post(route('authcentral.link.start'), ['password'=>'Local-review-password'])->assertRedirect();
+        $this->assertSame('review', session('authcentral_link_intent.mode'));
+        $this->assertNull($target->fresh()->authcentral_user_id);
+        $this->assertNull($other->fresh()->authcentral_user_id);
     }
 
     public function test_privileged_identity_requires_dual_proof_independent_review_and_never_changes_access(): void

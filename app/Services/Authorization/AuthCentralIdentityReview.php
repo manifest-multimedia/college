@@ -14,11 +14,30 @@ final class AuthCentralIdentityReview
         return config('authentication.method') === 'authcentral' && config('authentication.authcentral.identity_review_enabled') === true;
     }
 
+    public function linkAllowed(User $user): bool
+    {
+        if (config('authentication.method') !== 'authcentral') return false;
+        $pilot = config('authentication.authcentral.identity_link_pilot_user_id');
+        if ($pilot !== null && $pilot !== '') {
+            return preg_match('/^[1-9][0-9]*$/D',(string)$pilot) === 1
+                && (string)$user->getKey() === (string)$pilot && $this->enabled();
+        }
+
+        // No implicit population-wide linking during a disabled-SSO pilot.
+        return config('authentication.authcentral.sso_signin_enabled') === true;
+    }
+
+    public function selfLinkAllowed(User $user): bool
+    {
+        $pilot = config('authentication.authcentral.identity_link_pilot_user_id');
+        return ($pilot === null || $pilot === '') && $this->linkAllowed($user);
+    }
+
     public function eligible(User $user): bool
     {
         // An MFA-protected local account must not be moved to a new provider
         // until an MFA-aware proof flow has been accepted.
-        return $this->enabled() && $user->authcentral_user_id === null && $user->authcentral_issuer === null
+        return $this->enabled() && $this->linkAllowed($user) && $user->authcentral_user_id === null && $user->authcentral_issuer === null
             && ! $user->force_password_change && empty($user->two_factor_confirmed_at);
     }
 

@@ -238,3 +238,32 @@ AuthCentral restored 1487 users and reported no pending migrations.
 The rehearsal used MySQL 8.4, not production 8.0.46. Rollback tests did
 not cover newly accumulated authorization logs or bindings; prefer a
 compatible application rollback retaining additive schema. No live changes.
+
+
+## PNMTC scoped link-only pilot and local recovery
+
+While general SSO is disabled, configure `AUTHCENTRAL_IDENTITY_LINK_PILOT_USER_ID`
+only for the independently verified local pilot account and enable
+`AUTHCENTRAL_IDENTITY_REVIEW_ENABLED` only for this limited review. All other
+accounts are denied initiation and completion. Pilot links (even Student
+accounts) must be reviewed by a different System account; no automatic linking.
+Do not enable general SSO after the link alone.
+
+Local self-service recovery in AuthCentral institutions is separately opt-in
+(`AUTHCENTRAL_LOCAL_PASSWORD_RECOVERY_ENABLED=false` by default). It requires a
+reviewed `AUTHCENTRAL_LOCAL_PASSWORD_RECOVERY_ROSTER` of exact local `id:email`
+pairs, local email verification, ordinary Staff or explicitly active linked
+Student role and no privileged/direct grants, MFA enrollment, incomplete or
+complete provider binding, or mandatory password reset. Keep the roster empty
+unless approved. Privileged/MFA-protected or bound accounts require independently
+verified administrative recovery; do not bypass MFA or auto-link accounts.
+Test local recovery, regular login, forced password change and email delivery
+with authorized accounts before suspending synchronization.
+
+`PASSWORD_SYNC_ENABLED=false` now gates both the incoming webhook and direct
+College-to-AuthCentral database bridge, including forced password changes and
+administrative resets; the database setting continues to be respected. Disable
+the provider's outbound password webhook during the pilot separately; preserve
+its key securely. No credential hashes should be copied between apps during
+the pilot. Passwords changed locally and at the provider can differ until
+a reviewed resynchronization plan is accepted.

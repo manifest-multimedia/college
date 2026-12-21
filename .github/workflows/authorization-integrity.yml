@@ -26,6 +26,8 @@ on:
       - 'docs/authorization-cutover.md'
       - 'database/migrations/2026_12_17_090000_create_authcentral_identity_reviews.php'
       - 'app/Http/Controllers/PasswordSyncController.php'
+      - 'app/Http/Controllers/PasswordResetController.php'
+      - 'tests/Feature/PasswordResetTest.php'
       - 'app/Services/Canteen/CanteenCredentialAuthenticator.php'
       - 'app/Services/PasswordResetManagementService.php'
       - 'tests/Feature/AuthCentralAuthorizationBoundaryTest.php'
@@ -110,3 +112,6 @@ jobs:
         run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthorizationIntegrityTest.php tests/Feature/AuthorizationConcurrencyTest.php tests/Feature/InstitutionalReconciliationTest.php tests/Feature/AuthCentralCandidateInventoryTest.php
       - name: Run authentication provider compatibility (isolated MySQL)
         run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/AuthCentralAuthorizationBoundaryTest.php tests/Feature/CanteenAuthenticationProviderTest.php tests/Feature/CanteenSessionTest.php tests/Feature/RegularLoginErrorMessageTest.php tests/Unit/PnmttProductionEnvironmentTest.php
+
+      - name: Run password recovery acceptance (isolated MySQL)
+        run: php vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/PasswordResetTest.php
