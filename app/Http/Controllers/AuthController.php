@@ -112,6 +112,8 @@ class AuthController extends Controller
                         throw new \DomainException('Cannot switch an authenticated local session through SSO.');
                     }
 
+                    app(\App\Services\Authorization\AuthCentralStaffAccess::class)->synchronize($user);
+
                     // A verified provider identity does not prove College-local MFA.
                     // Keep a guest session until Fortify completes the local challenge.
                     $challenge = app(LocalTwoFactorChallenge::class);
@@ -147,7 +149,7 @@ class AuthController extends Controller
         } catch (\DomainException $e) {
             $request->session()->forget('authcentral_link_intent');
             Log::notice('AuthCentral sign-in rejected: identity binding or account state requires review.');
-            return redirect()->route('login')->withErrors(['login' => 'This AuthCentral account is not verified for College360. Sign in locally and visit /authcentral/link if you are an eligible student, or contact your institution’s IT team.']);
+            return redirect()->route('login')->withErrors(['login' => 'We could not connect your AuthCentral account to College360. Staff should contact the institution’s IT team. Students with an existing College360 password may use it to sign in and link their account.']);
         } catch (GuzzleException $e) {
             $request->session()->forget('authcentral_link_intent');
             // Log failure with status code and error details

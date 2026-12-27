@@ -8,6 +8,7 @@ use App\Observers\PermissionObserver;
 use App\Observers\RoleObserver;
 use App\Services\Communication\Chat\MCP\ExamManagementMCPService;
 use Illuminate\Pagination\Paginator;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
@@ -36,6 +37,8 @@ class AppServiceProvider extends ServiceProvider
             && parse_url((string) config('app.url'), PHP_URL_SCHEME) === 'https') {
             URL::forceScheme('https');
         }
+
+        Auth::provider('college-authcentral', fn ($app, $config) => new \App\Services\Authorization\AuthCentralStaffUserProvider($app['hash'], $config['model']));
 
         Paginator::useBootstrapFive();
 

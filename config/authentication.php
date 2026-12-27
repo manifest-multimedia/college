@@ -31,6 +31,8 @@ return [
         'api_url' => env('AUTHCENTRAL_API_URL', 'https://auth.example.edu/api/v1/college/sso-identity'),
         // Stable institutional provider identifier; must not change when a hostname changes.
         'identity_namespace' => env('AUTHCENTRAL_IDENTITY_NAMESPACE'),
+        // Institution-approved, one-to-one local ID:provider ID pairs. Empty by default.
+        'legacy_staff_roster' => env('AUTHCENTRAL_LEGACY_STAFF_ROSTER', ''),
         // Keep general SSO disabled during the verified identity linking/review pilot.
         'sso_signin_enabled' => env('AUTHCENTRAL_SSO_SIGNIN_ENABLED', false),
         'identity_review_enabled' => env('AUTHCENTRAL_IDENTITY_REVIEW_ENABLED', false),

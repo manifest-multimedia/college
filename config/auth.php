@@ -61,7 +61,7 @@ return [
 
     'providers' => [
         'users' => [
-            'driver' => 'eloquent',
+            'driver' => env('AUTHCENTRAL_LEGACY_STAFF_ROSTER') ? 'college-authcentral' : 'eloquent',
             'model' => env('AUTH_MODEL', App\Models\User::class),
         ],
 
