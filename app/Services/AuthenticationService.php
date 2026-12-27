@@ -200,6 +200,10 @@ class AuthenticationService
 
         $user = $identity->resolveVerified($id, $email);
         if (! $user) {
+            $user = app(\App\Services\Authorization\AuthCentralStaffAccess::class)
+                ->restore($userData, Auth::id());
+        }
+        if (! $user) {
             throw new \DomainException('AuthCentral identity requires institutional verification.');
         }
 
